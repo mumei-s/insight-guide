@@ -66,9 +66,9 @@ jobs:
               },'data:image/png;base64,'+png.toString('base64'));
               await page.locator('#camera-button').click();
               await page.locator('#live-read').waitFor();
-              await page.waitForFunction(()=>!document.querySelector('#live-read').disabled);
+              await page.locator('#live-read:enabled').waitFor();
               if(await page.locator('#live-scanner').isVisible())await page.locator('#live-read').click();
-              await page.waitForFunction(()=>document.querySelector('#overview-count').textContent==='1'||!!document.querySelector('[data-field="declaredTotal"]'),{},{timeout:180000});
+              await page.locator('#overview-count:text-is("1"), [data-field="declaredTotal"]').first().waitFor({state:'attached',timeout:180000});
               assert.equal(await page.locator('#live-scanner').isVisible(),false);
               assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
               assert.equal(await page.locator('#photo-stage canvas').count(),0);
@@ -83,6 +83,18 @@ jobs:
                 assert.match(await page.locator('#reconciliation').innerText(),/照合OK/);
                 assert.match(await page.locator('.warnings').innerText(),/自動登録の条件/);
               }
+              await page.reload();
+              await page.locator('.bottom-nav [data-view="medical"]').click();
+              await page.locator('[data-action="medical-add"]').click();
+              await page.locator('#med-provider').fill('テスト病院');
+              await page.locator('#med-patient').fill('本人');
+              await page.locator('#med-amount').fill('25000');
+              await page.locator('#med-comp').fill('5000');
+              await page.locator('#dialog-actions button[value="yes"]').click();
+              await page.locator('#medical-view .receipt-row').waitFor();
+              assert.match(await page.locator('#medical-view').innerText(),/20,000/);
+              await page.reload();
+              assert.match(await page.locator('#medical-view').innerText(),/20,000/);
               assert.deepEqual(errors,[]);
               console.log('Mobile sample, allocation and end-to-end synthetic receipt OCR passed.');
             } finally { await browser.close(); }
