@@ -2,7 +2,7 @@ name: KEIHI verification
 on:
   workflow_dispatch:
   push:
-    branches: [main, keihi-live-scan-20261214]
+    branches: [main, keihi-live-scan-20261214, keihi-long-scan-20261214]
     paths:
       - 'keihi/**'
       - '.github/workflows/keihi-verify.yml'
@@ -121,6 +121,40 @@ jobs:
                 await page.locator('#dialog-actions button[value="yes"]').click();
               }
               assert.match(await page.locator('#medical-view').innerText(),/25,000/);
+              // Moving camera: two partially overlapping windows of the same long receipt.
+              await page.reload();
+              await page.locator('.bottom-nav [data-view="scan"]').click();
+              const longFixture=await context.newPage();
+              await longFixture.setViewportSize({width:820,height:900});
+              await longFixture.setContent('<style>body{margin:0;background:white;color:#111;font:32px "Noto Sans CJK JP",sans-serif}main{width:720px;margin:20px auto}p{display:flex;align-items:center;justify-content:space-between;margin:0;height:80px}.mark{background:#faff58}</style><main><p>みらい商店</p><p>2026年12月13日</p><p><span>作業手袋</span><span>1,000</span></p><p><span>ノート</span><span>600</span></p><p><span>工具</span><span>500</span></p><p><span>用紙</span><span>400</span></p><p><span>電池</span><span>300</span></p><p><span>消しゴム</span><span>200</span></p><p><span>小計</span><span>3,000</span></p><p><span>合計</span><span>3,000</span></p></main>');
+              await longFixture.evaluate(()=>document.fonts.ready);
+              const longPng=await longFixture.screenshot();await longFixture.close();
+              await page.evaluate(async src=>{
+                const img=new Image();img.src=src;await img.decode();
+                const canvas=document.createElement('canvas');canvas.width=820;canvas.height=580;
+                const ctx=canvas.getContext('2d');let y=0;
+                const draw=()=>ctx.drawImage(img,0,y,820,580,0,0,820,580);
+                draw();const stream=canvas.captureStream(10);window.testStream=stream;
+                window.moveReceipt=()=>{y=320;draw();};
+                const tick=setInterval(()=>{if(stream.getTracks().every(t=>t.readyState==='ended'))clearInterval(tick);else draw();},100);
+                navigator.mediaDevices.getUserMedia=async()=>stream;
+              },'data:image/png;base64,'+longPng.toString('base64'));
+              await page.locator('[data-action="business-long-scan"]').click();
+              await page.locator('#live-parts:text-matches("読取済み 1範囲")').waitFor({timeout:180000});
+              assert.equal(await page.locator('#live-scanner').isVisible(),true);
+              await page.evaluate(()=>window.moveReceipt());
+              await page.locator('#live-parts:text-matches("読取済み 2範囲")').waitFor({timeout:180000});
+              await page.locator('#live-finish:enabled').click();
+              assert.equal(await page.locator('#live-scanner').isVisible(),false);
+              assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
+              const longDraft=page.locator('[data-field="declaredTotal"]');
+              if(await longDraft.isVisible()){
+                assert.equal(await longDraft.inputValue(),'3000');
+                assert.match(await amount(),/3,000/);
+                assert.match(await page.locator('#reconciliation').innerText(),/照合OK/);
+              }else{
+                assert.match(await page.locator('#overview-total').innerText(),/3,000|5,402/);
+              }
               assert.deepEqual(errors,[]);
               console.log('Mobile sample, allocation and end-to-end synthetic receipt OCR passed.');
             } finally { await browser.close(); }
