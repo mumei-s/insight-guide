@@ -1,0 +1,69 @@
+name: KEIHI verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'keihi/**'
+      - '.github/workflows/keihi-verify.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Calculation and syntax tests
+        working-directory: keihi
+        run: npm test && npm run check
+      - name: Install browser test tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/keihi-test" --no-save playwright@1.51.1
+          "$RUNNER_TEMP/keihi-test/node_modules/.bin/playwright" install --with-deps chromium
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Verify browser sample and actual OCR
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/keihi-server.log" 2>&1 &
+          cd "$RUNNER_TEMP/keihi-test"
+          cat > smoke.cjs <<'JS'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+          (async () => {
+            const browser = await chromium.launch({headless:true});
+            try {
+              const context = await browser.newContext({viewport:{width:390,height:844}, isMobile:true, deviceScaleFactor:1});
+              const page = await context.newPage();
+              const errors = [];
+              page.on('pageerror', e => errors.push(e.message));
+              const base = 'http://127.0.0.1:8765/keihi/';
+              await page.goto(base);
+              await page.locator('#sample-button').click();
+              const amount = () => page.locator('#expense-total').innerText();
+              assert.match(await amount(), /2,402/);
+              assert.match(await page.locator('#reconciliation').innerText(), /照合OK/);
+              await page.locator('[data-field="ratio"]').fill('50');
+              assert.match(await amount(), /1,201/);
+              await page.locator('[data-action="save-record"]').click();
+              assert.equal(await page.locator('#overview-count').innerText(), '0');
+              const fixture = await context.newPage();
+              await fixture.setViewportSize({width:820,height:1060});
+              await fixture.setContent('<style>body{margin:0;background:white;color:#111;font:32px "Noto Sans CJK JP",sans-serif}main{width:720px;margin:30px auto}h1{font-size:42px}p{display:flex;justify-content:space-between;margin:14px 0}.mark{background:#faff58}hr{border:1px solid #222}b{font-size:48px}</style><main><h1>くらしと仕事の店</h1><p>2026年11月08日</p><p class="mark"><span>作業用手袋</span><span>1,980</span></p><p><span>クーポン値引</span><span>-200</span></p><p class="mark"><span>ノート</span><span>680</span></p><p><span>食材</span><span>498</span></p><p><span>家庭用洗剤</span><span>1,250</span></p><hr><p><span>小計</span><span>4,208</span></p><p><span>会計クーポン</span><span>-100</span></p><hr><p><b>合計</b><b>4,108</b></p></main>');
+              await fixture.evaluate(() => document.fonts.ready);
+              const png = await fixture.screenshot();
+              await fixture.close();
+              await page.locator('#photo-input').setInputFiles({name:'synthetic-receipt.png',mimeType:'image/png',buffer:png});
+              await page.locator('[data-action="start-ocr"]').click();
+              await page.locator('[data-field="declaredTotal"]').waitFor({timeout:180000});
+              assert.equal(await page.locator('[data-field="declaredTotal"]').inputValue(),'4108');
+              assert.match(await amount(), /2,402/);
+              assert.match(await page.locator('#reconciliation').innerText(), /照合OK/);
+              assert.deepEqual(errors,[]);
+              console.log('Mobile sample, allocation and end-to-end synthetic receipt OCR passed.');
+            } finally { await browser.close(); }
+          })().catch(e => { console.error(e); process.exitCode = 1; });
+          JS
+          node smoke.cjs
