@@ -62,8 +62,8 @@ async function startLiveScanner(mode='business'){
    if(session!==cameraSession||video.readyState<2||!video.videoWidth)return;
    ctx.drawImage(video,0,0,80,60);const pixels=ctx.getImageData(0,0,80,60).data;
    const gray=new Uint8Array(4800);let light=0,dark=0,edges=0,delta=0;
-   for(let y=0;y<60;y++)for(let x=0;x<80;x++){const i=y*80+x,p=i*4,g=gray[i]=Math.round((pixels[p]+pixels[p+1]+pixels[p+2])/3);if(x>12&&x<68&&y>5&&y<55){if(g>165)light++;if(g<110)dark++;if(x>13&&Math.abs(g-gray[i-1])>36)edges++;}if(previous)delta+=Math.abs(g-previous[i]);}
-   const looksLikePaper=light>800&&dark>45&&edges>45;
+   for(let y=0;y<60;y++)for(let x=0;x<80;x++){const i=y*80+x,p=i*4,g=gray[i]=Math.round((pixels[p]+pixels[p+1]+pixels[p+2])/3);if(x>3&&x<77&&y>2&&y<58){if(g>165)light++;if(g<110)dark++;if(x>4&&Math.abs(g-gray[i-1])>27)edges++;}if(previous)delta+=Math.abs(g-previous[i]);}
+   const looksLikePaper=light>900&&dark>12&&edges>16;
    stable=looksLikePaper&&previous&&delta/4800<5?stable+1:0;previous=gray;
    status.textContent=looksLikePaper?(stable>1?'領収証を検出・読み取り準備中…':'そのまま動かさずに保持してください。'):'明るい場所で、文字と紙全体を画面に入れてください。';
    if(stable>=5&&!$('#scan-patient').matches(':focus')&&!$('#scan-profile').matches(':focus')&&!$('#scan-category').matches(':focus')){clearInterval(cameraTimer);cameraTimer=null;void scanLiveFrame();}
