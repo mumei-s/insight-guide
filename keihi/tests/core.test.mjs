@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseReceipt,calculate,canAutoScan,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
+import {parseReceipt,calculate,canAutoScan,mergeScanLines,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
 import {isMarkerPixel,markerCoverage,groupOCRRows} from '../ocr.js';
 const fixture=()=>parseReceipt([{text:'くらしと仕事の店'},{text:'2026年11月08日'},{text:'作業用手袋 1,980',marked:true},{text:'クーポン値引 -200'},{text:'ノート 680',marked:true},{text:'食材 498'},{text:'家庭用洗剤 1,250'},{text:'小計 4,208'},{text:'会計クーポン -100'},{text:'合計 4,108'}],{hasHighlight:true});
 function ready(d){d.category='消耗品費';d.acknowledged=true;return d;}
@@ -75,4 +75,20 @@ test('actual medical payment takes precedence over subsequent patient liability 
  const r=parseMedicalReceipt(['みらい病院','2026年12月14日','今回お支払額 25000','患者負担額 37500','今回請求額 40000']);
  assert.equal(r.amount,25000);
  assert.equal(parseMedicalReceipt(['みらい病院','2026年12月14日','今回請求額 40000']).confidence,0);
+});
+
+test('continuous scanning merges ordered overlaps without double counting coupons or losing repeated purchases',()=>{
+ const rows=(...a)=>a.map(text=>({text,marked:text.includes('工具'),confidence:95}));
+ const a=rows('みらい商店','2026年12月14日','工具 1000','工具 1000','値引 -100','用紙 500');
+ const b=rows('値引 -100','用紙 500','工具 1000','小計 3400','合計 3400');
+ const m=mergeScanLines(a,b);assert.equal(m.ok,true);assert.equal(m.added,3);
+ assert.equal(m.lines.filter(x=>x.text==='工具 1000').length,3);
+ const d=parseReceipt(m.lines,{hasHighlight:false});assert.equal(calculate(d).expense,3400);
+ assert.equal(mergeScanLines(m.lines,b).added,0);
+ assert.equal(mergeScanLines(m.lines,a).added,0);
+ assert.equal(mergeScanLines(a,rows('別商品 100','合計 100')).ok,false);
+});
+test('continuous scanning does not accept a single repeated line as sufficient overlap',()=>{
+ const a=[{text:'工具 1000'},{text:'工具 1000'}],b=[{text:'工具 1000'},{text:'工具 1000'},{text:'合計 3000'}];
+ assert.equal(mergeScanLines(a,b).ok,false);
 });
