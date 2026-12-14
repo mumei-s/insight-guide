@@ -1,5 +1,5 @@
-import {VERSION,CATEGORIES,DEFAULT_SETTINGS,uid,yen,parseReceipt,calculate,canAutoScan,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,MEDICAL_TYPES,validateDraft,recordFromDraft,draftFromRecord,findDuplicates,summarize,toCSV,summaryCSV,readBackup,ratioValue} from './core.js?v=20261214-scan';
-import {loadPhoto,rotatePhoto,cropPhoto,recognizePhoto,cancelOCR,releaseOCR} from './ocr.js?v=20261214-scan';
+import {VERSION,CATEGORIES,DEFAULT_SETTINGS,uid,yen,parseReceipt,calculate,canAutoScan,mergeScanLines,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,MEDICAL_TYPES,validateDraft,recordFromDraft,draftFromRecord,findDuplicates,summarize,toCSV,summaryCSV,readBackup,ratioValue} from './core.js?v=20261214-longscan';
+import {loadPhoto,rotatePhoto,cropPhoto,recognizePhoto,cancelOCR,releaseOCR} from './ocr.js?v=20261214-longscan';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=name=>`<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -8,6 +8,7 @@ const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'num
 let settings=structuredClone(DEFAULT_SETTINGS),records=[],medical=[],view='scan',year=today().slice(0,4),draft=null,photo=null,queue=[],queueTotal=0,queueDone=0,busy=false,sample=false,photoHash='',cropMode=false,cropRect=null,toastTimer=null,loadingPhoto=false,filters={query:'',month:'',category:''},storageFailed=false;
 let dialogResolve=null,wakeLock=null,ocrToken=0;
 let cameraStream=null,cameraTimer=null,cameraSession=0,scanProfileId='business',scanCategory='未分類',scanMode='business',medicalDraft=null,medicalIncome='';
+let continuous=false,continuousLines=[],continuousReading=false,continuousFrame=null,continuousConfidence=100,continuousColorCast=false,continuousLast=null,continuousBlocked=false,continuousParts=0;
 function toast(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').hidden=false;toastTimer=setTimeout(()=>$('#toast').hidden=true,5500);}
 function modal(title,body,buttons=[{value:'ok',label:'閉じる',primary:true}]){
  const dialog=$('#dialog');if(dialog.open){dialog.close('cancel');dialogResolve?.('cancel');}
@@ -40,23 +41,24 @@ function defaultProfile(d){const p=settings.profiles.find(p=>p.id==='business')|
 function categoryOptions(value,inherit=false){return (inherit?'<option value="">領収証の科目を使う</option>':'')+CATEGORIES.map(c=>`<option value="${esc(c)}" ${c===value?'selected':''}>${esc(c)}</option>`).join('');}
 function profileOptions(value){return `<option value="custom" ${value==='custom'?'selected':''}>個別に指定</option>`+settings.profiles.map(p=>`<option value="${esc(p.id)}" ${p.id===value?'selected':''}>${esc(p.name)}${p.ratio===null?'（未設定）':` · ${p.ratio}%`}</option>`).join('');}
 function stopLiveScanner(){
+ if(continuousReading){continuousReading=false;releaseOCR();}if(continuousFrame){continuousFrame.width=continuousFrame.height=1;continuousFrame=null;}continuous=false;continuousLines=[];continuousConfidence=100;continuousColorCast=false;continuousLast=null;continuousBlocked=false;continuousParts=0;
  cameraSession++;clearInterval(cameraTimer);cameraTimer=null;
  if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
  const video=$('#live-video');if(video){video.pause();video.srcObject=null;}
  const dialog=$('#live-scanner');if(dialog?.open)dialog.close();
 }
-async function startLiveScanner(mode='business'){
+async function startLiveScanner(mode='business',long=false){
  if(busy||loadingPhoto)return;
  if(draft||photo){if(!await confirm('次の領収証をスキャン','未登録の明細を破棄して、新しい領収証を読み取ります。','スキャン開始'))return;await leaveDraft(false);}
  if(!navigator.mediaDevices?.getUserMedia){toast('カメラのライブ読取にはHTTPSとカメラ対応ブラウザが必要です。写真は作成しません。');return;}
- scanMode=mode==='medical'?'medical':'business';stopLiveScanner();const session=++cameraSession;const dialog=$('#live-scanner'),video=$('#live-video'),status=$('#live-status');
- $('#live-title').textContent=scanMode==='medical'?'医療費スキャン':'事業経費スキャン';$('#live-business-options').hidden=scanMode==='medical';$('#live-medical-options').hidden=scanMode!=='medical';$('#scan-profile').innerHTML=profileOptions(scanProfileId);$('#scan-category').innerHTML=categoryOptions(scanCategory);
+ scanMode=mode==='medical'?'medical':'business';stopLiveScanner();continuous=long;const session=++cameraSession;const dialog=$('#live-scanner'),video=$('#live-video'),status=$('#live-status');
+ $('#live-title').textContent=(scanMode==='medical'?'医療費':'事業経費')+(continuous?' · 連続スキャン':'スキャン');$('#live-finish').hidden=!continuous;$('#live-finish').disabled=true;$('#live-parts').hidden=!continuous;$('#live-parts').textContent='読取済み 0範囲';$('#live-read').textContent=continuous?'この範囲を読み取る':'今すぐ読み取る';$('#live-note').textContent=continuous?'上端から下端へゆっくり移動。前の範囲を3分の1ほど重ね、最後に「集計する」を押してください。':'静止した紙を検出すると自動読取します。画像ファイルは作成しません。';$('#live-business-options').hidden=scanMode==='medical';$('#live-medical-options').hidden=scanMode!=='medical';$('#scan-profile').innerHTML=profileOptions(scanProfileId);$('#scan-category').innerHTML=categoryOptions(scanCategory);
  status.textContent='背面カメラを起動しています…';$('#live-read').disabled=true;dialog.showModal();
  try{
   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:2560}}});
   if(session!==cameraSession||!dialog.open){stream.getTracks().forEach(t=>t.stop());return;}
   cameraStream=stream;video.srcObject=stream;await video.play();
-  if(session!==cameraSession)return;$('#live-read').disabled=false;status.textContent='紙全体を画面に入れ、動かさずに合わせてください。';
+  if(session!==cameraSession)return;$('#live-read').disabled=false;status.textContent=continuous?'上端を画面に入れ、レシートに沿ってゆっくり移動してください。':'紙全体を画面に入れ、動かさずに合わせてください。';
   $('#live-close').focus();
   const tiny=document.createElement('canvas');tiny.width=160;tiny.height=120;const ctx=tiny.getContext('2d',{willReadFrequently:true});let previous=null,stable=0,lastEdit=0;
   for(const id of ['scan-patient','scan-profile','scan-category']){const el=$('#'+id);el.oninput=el.onchange=()=>{lastEdit=Date.now();stable=0;};}
@@ -65,15 +67,23 @@ async function startLiveScanner(mode='business'){
    ctx.drawImage(video,0,0,160,120);const pixels=ctx.getImageData(0,0,160,120).data,gray=new Uint8Array(19200);let light=0,edges=0,delta=0,min=255,max=0;
    for(let i=0;i<19200;i++){const p=i*4,g=gray[i]=Math.round((pixels[p]+pixels[p+1]+pixels[p+2])/3);if(g>150)light++;min=Math.min(min,g);max=Math.max(max,g);if(i%160&&Math.abs(g-gray[i-1])>20)edges++;if(previous)delta+=Math.abs(g-previous[i]);}
    const looksLikePaper=light>1600&&max-min>45&&edges>12;
-   const still=!!previous&&delta/19200<7;
+   const still=!!previous&&delta/19200<(continuous?12:7);
    const typing=scanMode==='medical'&&document.activeElement===$('#scan-patient');
    stable=looksLikePaper&&still&&!typing&&Date.now()-lastEdit>1000?stable+1:0;previous=gray;
+   if(continuous){
+    if(continuousReading)return;
+    let changed=0;if(continuousLast)for(let i=0;i<gray.length;i++)changed+=Math.abs(gray[i]-continuousLast[i]);
+    const moved=!continuousLast||changed/gray.length>2.2;
+    if(!continuousBlocked)status.textContent=looksLikePaper?(continuousParts?'ゆっくり下へ移動・前の範囲を重ねてください。':'上端を読み取ります。'):'文字のある範囲を画面に入れてください。';
+    if(stable>=2&&moved){continuousLast=gray;stable=0;void scanContinuousFrame();}return;
+   }
    status.textContent=looksLikePaper?(stable>1?'領収証を検出・読み取り準備中…':'そのまま動かさずに保持してください。'):'明るい場所で、文字と紙全体を画面に入れてください。';
    if(stable>=4){clearInterval(cameraTimer);cameraTimer=null;void scanLiveFrame();}
   },350);
  }catch(e){if(session===cameraSession){stopLiveScanner();toast('カメラを開けません。ブラウザのカメラ許可を確認してください。');}}
 }
 async function scanLiveFrame(){
+ if(continuous){await scanContinuousFrame();return;}
  const video=$('#live-video');if(!cameraStream||!video.videoWidth||video.readyState<2||busy)return;
  scanProfileId=$('#scan-profile').value;scanCategory=$('#scan-category').value;const patient=$('#scan-patient').value.trim();
  const frame=document.createElement('canvas'),scale=Math.min(1,5000/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(7000000/(video.videoWidth*video.videoHeight)));
@@ -135,11 +145,38 @@ function updateCalculation(){
 }
 async function beginOCR(auto=false,mode='business',patient=''){
  if(!photo||busy||loadingPhoto)return;const token=++ocrToken;busy=true;renderWorkbench();
- try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request('screen').catch(()=>null);const result=await recognizePhoto(photo,p=>{if(!$('#progress-label'))return;$('#progress-label').textContent=p.label;$('#progress-number').textContent=p.progress===null?'準備中':`${p.progress}%`;$('#progress-fill').classList.toggle('indeterminate',p.progress===null);$('#progress-fill').style.width=p.progress===null?'30%':`${Math.max(3,p.progress)}%`;});if(token!==ocrToken)return;if(mode==='medical'){medicalDraft=parseMedicalReceipt(result.lines);medicalDraft.patient=patient;}else{draft=defaultProfile(parseReceipt(result.lines,{hasHighlight:result.hasHighlight}));draft.imageHash=photoHash;if(auto){const p=settings.profiles.find(p=>p.id===scanProfileId);if(p){draft.profileId=p.id;draft.ratio=p.ratio;draft.basis=p.basis;}else if(scanProfileId==='custom'){draft.profileId='custom';draft.ratio=null;}draft.category=scanCategory;}if(result.possibleColorCast)draft.warnings.push('広い範囲で色を検出しています。照明の色や背景をマーカーと誤認していないか確認してください。');if(result.confidence<65)draft.warnings.push('文字が不鮮明です。紙の原本を確認してください。');if(auto&&canAutoScan(draft,settings,records,result.confidence)){draft.scanPending=true;draft.acknowledged=true;}else if(auto){draft.warnings.push('自動登録の条件を満たさないため、紙を見て明細を確認してください。');}}}
+ try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request('screen').catch(()=>null);const result=await recognizePhoto(photo,p=>{if(!$('#progress-label'))return;$('#progress-label').textContent=p.label;$('#progress-number').textContent=p.progress===null?'準備中':`${p.progress}%`;$('#progress-fill').classList.toggle('indeterminate',p.progress===null);$('#progress-fill').style.width=p.progress===null?'30%':`${Math.max(3,p.progress)}%`;});if(token!==ocrToken)return;applyScanRecognition(result,auto,mode,patient);}
  catch(e){if(token===ocrToken){toast(e.message||'読み取りに失敗しました。');if(auto&&mode==='medical'){medicalDraft={id:uid(),date:today(),provider:'',patient,type:'診療・治療',amount:null,compensation:0,memo:'',pending:true};}else if(auto){draft=defaultProfile(parseReceipt([]));draft.date=today();draft.items=[newItem()];draft.warnings=['読み取りに失敗しました。紙を見て修正するか、再スキャンしてください。'];}}}
  finally{if(token===ocrToken){if(auto){clearPhoto();releaseOCR();}busy=false;await wakeLock?.release().catch(()=>{});wakeLock=null;renderWorkbench();}}
- if(token===ocrToken&&mode==='medical'&&medicalDraft){const r=medicalDraft;medicalDraft=null;switchView('medical');if(validateMedical(r)&&r.confidence>=85&&!medical.some(x=>x.date===r.date&&x.provider===r.provider&&x.amount===r.amount&&x.patient===r.patient)){medical.push(r);year=r.date.slice(0,4);persist();updateOverview();renderMedical();toast(yen(r.amount)+'を医療費に自動集計（要確認）');}else await editMedical(r);return;}
- if(token===ocrToken&&auto&&draft?.scanPending){await saveRecord();}
+ if(token===ocrToken)await finishScanRecognition(auto,mode);
+}
+function applyScanRecognition(result,auto,mode,patient){if(mode==='medical'){medicalDraft=parseMedicalReceipt(result.lines);medicalDraft.patient=patient;}else{draft=defaultProfile(parseReceipt(result.lines,{hasHighlight:result.hasHighlight}));draft.imageHash=photoHash;if(auto){const p=settings.profiles.find(p=>p.id===scanProfileId);if(p){draft.profileId=p.id;draft.ratio=p.ratio;draft.basis=p.basis;}else if(scanProfileId==='custom'){draft.profileId='custom';draft.ratio=null;}draft.category=scanCategory;}if(result.possibleColorCast)draft.warnings.push('広い範囲で色を検出しています。照明の色や背景をマーカーと誤認していないか確認してください。');if(result.confidence<65)draft.warnings.push('文字が不鮮明です。紙の原本を確認してください。');if(auto&&canAutoScan(draft,settings,records,result.confidence)){draft.scanPending=true;draft.acknowledged=true;}else if(auto){draft.warnings.push('自動登録の条件を満たさないため、紙を見て明細を確認してください。');}}}
+async function finishScanRecognition(auto,mode){ if(mode==='medical'&&medicalDraft){const r=medicalDraft;medicalDraft=null;switchView('medical');if(validateMedical(r)&&r.confidence>=85&&!medical.some(x=>x.date===r.date&&x.provider===r.provider&&x.amount===r.amount&&x.patient===r.patient)){medical.push(r);year=r.date.slice(0,4);persist();updateOverview();renderMedical();toast(yen(r.amount)+'を医療費に自動集計（要確認）');}else await editMedical(r);return;}
+ if(auto&&draft?.scanPending){await saveRecord();}}
+async function scanContinuousFrame(){
+ const video=$('#live-video');if(!continuous||continuousReading||!cameraStream||video.readyState<2||!video.videoWidth)return;
+ const session=cameraSession,status=$('#live-status');continuousReading=true;$('#live-read').disabled=true;$('#live-finish').disabled=true;
+ const frame=document.createElement('canvas'),scale=Math.min(1,5000/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(7000000/(video.videoWidth*video.videoHeight)));
+ frame.width=Math.max(1,Math.round(video.videoWidth*scale));frame.height=Math.max(1,Math.round(video.videoHeight*scale));frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);continuousFrame=frame;
+ status.textContent='この範囲を認識中… ゆっくり移動し、読み取り済みの範囲を重ねてください。';
+ try{
+  const result=await recognizePhoto(frame,()=>{},{recoverTotal:false});
+  if(session!==cameraSession||!continuous)return;
+  const joined=mergeScanLines(continuousLines,result.lines);
+  if(!joined.ok){continuousBlocked=true;status.textContent=joined.reason==='empty'?'文字が読めません。カメラを近づけて再読取してください。':'前の範囲と照合できません。少し上へ戻って重ねてください。';return;}
+  continuousLines=joined.lines;continuousBlocked=false;if(joined.added){continuousParts++;continuousConfidence=Math.min(continuousConfidence,result.confidence);continuousColorCast=continuousColorCast||result.possibleColorCast;}
+  $('#live-parts').textContent='読取済み '+continuousParts+'範囲 / '+continuousLines.length+'行';
+  status.textContent=joined.added?'読み取り済み。少し重ねながら次の範囲へ。':'同じ範囲です。少し下へ移動してください。';
+ }catch(e){if(session===cameraSession){continuousBlocked=true;status.textContent='読み取りに失敗しました。前の範囲から再読取してください。';}}
+ finally{frame.width=frame.height=1;if(continuousFrame===frame)continuousFrame=null;if(session===cameraSession){continuousReading=false;$('#live-read').disabled=false;$('#live-finish').disabled=!continuousLines.length||continuousBlocked;}}
+}
+async function finishContinuousScan(){
+ if(!continuous||continuousReading||!continuousLines.length||continuousBlocked)return;
+ const mode=scanMode,patient=$('#scan-patient').value.trim();
+ scanProfileId=$('#scan-profile').value;scanCategory=$('#scan-category').value;
+ const result={lines:continuousLines,hasHighlight:continuousLines.some(l=>l.marked),confidence:continuousConfidence,possibleColorCast:continuousColorCast};
+ stopLiveScanner();releaseOCR();clearPhoto();draft=null;sample=false;switchView('scan');
+ applyScanRecognition(result,true,mode,patient);renderWorkbench();await finishScanRecognition(true,mode);
 }
 async function makeManual(){
  if(busy||loadingPhoto)return;if((draft||photo)&&!await confirm('手入力を始める','今の未登録の明細と写真を破棄し、新しい領収証を手入力します。','手入力する'))return;
@@ -176,7 +213,7 @@ async function openRecord(id){
 function renderReports(){const s=summarize(records,year),max=Math.max(1,...s.months.map(m=>m.amount));$('#reports-view').innerHTML=`<div class="page-heading"><div><div class="eyebrow">YEAR IN VIEW / ${year}</div><h1>経費の全体像。</h1><p>月ごと、科目ごとの経費計上額。選択した年分を集計しています。${records.some(r=>r.year===year&&r.scanPending)?'自動集計の仮登録 '+records.filter(r=>r.year===year&&r.scanPending).length+'枚を含みます。':''}</p></div><button class="button subtle" data-action="print">印刷</button></div><div class="report-overview"><div><span>${year}年分の経費計上額</span><strong>${yen(s.total)}</strong></div><div><span>按分前の選択商品合計</span><strong>${yen(s.selected)}</strong></div><div><span>登録した領収証</span><strong>${s.count}<small> 枚</small></strong></div></div><div class="report-grid"><div class="report-panel"><h2>月別の経費計上額</h2><div class="month-list">${s.months.map(m=>`<div class="month-row"><span>${m.month}月</span><div class="month-track" aria-hidden="true"><div class="month-bar" data-width="${m.amount/max*100}"></div></div><b>${yen(m.amount)}</b></div>`).join('')}</div></div><div class="report-panel"><h2>科目別の経費計上額</h2>${Object.keys(s.categories).length?Object.entries(s.categories).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<div class="category-row"><span>${esc(k)}</span><strong>${yen(v)}</strong></div>`).join(''):'<div class="empty-row">登録すると科目別に表示されます。</div>'}<div class="button-row"><button class="button subtle" data-action="export-summary">${icon('download')}科目別CSV</button><button class="button subtle" data-action="export-year">明細CSV</button></div><p class="report-note">この画面は経費の整理・集計用です。確定申告書や消費税申告書は作成しません。税込金額で集計します。</p></div></div>`;$$('.month-bar').forEach(el=>el.style.width=el.dataset.width+'%');}
 function renderMedical(){
  const t=summarizeMedical(medical,year),list=medical.filter(r=>r.date.startsWith(year)).sort((a,b)=>b.date.localeCompare(a.date)),confirmed=summarizeMedical(list.filter(r=>!r.pending),year),people=new Map();for(const r of list){const key=r.patient||'受診者未設定';people.set(key,(people.get(key)||0)+Math.max(0,r.amount-r.compensation));}
- $('#medical-view').innerHTML=`<div class="page-heading"><div><div class="eyebrow">MEDICAL / ${year}</div><h1>医療費</h1><p>事業経費とは別に、本人・家族の医療費を管理します。</p></div><button class="button subtle" data-action="medical-add">${icon('plus')}手入力</button></div><div class="report-overview"><div><span>差引医療費（控除額ではありません）</span><strong>${yen(t.net)}</strong></div><div><span>支払総額</span><strong>${yen(t.paid)}</strong></div><div><span>補填額（対応する医療費まで）</span><strong>${yen(t.compensation)}</strong></div></div><div class="button-row"><button class="button primary" data-action="medical-scan">${icon('scan')}医療費スキャン</button><button class="button subtle" data-action="medical-csv">${icon('download')}CSV</button></div><p class="report-note">${t.count}枚 · 要確認 ${t.pending}枚。保険金・高額療養費などは対応する医療費に記録。対象外の費用や家族の条件は原本と確認してください。</p><div class="report-panel"><h2>受診者別の差引医療費</h2>${[...people].map(([name,total])=>`<div class="category-row"><span>${esc(name)}</span><strong>${yen(total)}</strong></div>`).join('')||'<div class="empty-row">まだ明細がありません。</div>'}</div><div class="report-panel"><h2>通常の医療費控除額（試算）</h2><div class="form-grid">${field('申告する人の総所得金額等（円）',`<input type="number" min="0" step="1" id="med-income" placeholder="年収ではなく所得金額等" value="${esc(medicalIncome)}">`,true)}</div><div class="category-row"><span>確認済みの差引医療費</span><strong>${yen(confirmed.net)}</strong></div><div class="category-row"><span>医療費控除額の目安</span><strong id="med-deduction">${medicalIncome===''||medicalDeduction(confirmed.net,Number(medicalIncome))===null?'未計算':yen(medicalDeduction(confirmed.net,Number(medicalIncome)))}</strong></div><p class="report-note">確認済みの明細のみで試算。入力した所得金額は保存しません。対象となる費用・負担者・生計を一にする家族の条件を確認してください。セルフメディケーション税制や還付額の計算は対象外です。</p></div><div class="report-panel"><h2>医療費明細</h2>${list.length?list.map(r=>`<button class="receipt-row" data-action="medical-edit" data-medical-id="${esc(r.id)}"><span><span class="row-merchant">${esc(r.provider)}</span><span class="row-meta">${esc(r.date)} · ${esc(r.patient||'受診者未設定')} · ${esc(r.type)}${r.pending?' · 要確認':''}</span></span><span class="row-amount">${yen(Math.max(0,r.amount-r.compensation))}</span></button>`).join(''):'<div class="empty-row">医療費の登録はありません。</div>'}</div><p class="report-note">医療費控除の対象判定・申告書作成は行いません。<a href="https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/1120.htm" target="_blank" rel="noopener noreferrer">国税庁 医療費控除</a></p>`;
+ $('#medical-view').innerHTML=`<div class="page-heading"><div><div class="eyebrow">MEDICAL / ${year}</div><h1>医療費</h1><p>事業経費とは別に、本人・家族の医療費を管理します。</p></div><button class="button subtle" data-action="medical-add">${icon('plus')}手入力</button></div><div class="report-overview"><div><span>差引医療費（控除額ではありません）</span><strong>${yen(t.net)}</strong></div><div><span>支払総額</span><strong>${yen(t.paid)}</strong></div><div><span>補填額（対応する医療費まで）</span><strong>${yen(t.compensation)}</strong></div></div><div class="button-row"><button class="button primary" data-action="medical-scan">${icon('scan')}医療費スキャン</button><button class="button subtle" data-action="medical-long-scan">長い領収証・連続スキャン</button><button class="button subtle" data-action="medical-csv">${icon('download')}CSV</button></div><p class="report-note">${t.count}枚 · 要確認 ${t.pending}枚。保険金・高額療養費などは対応する医療費に記録。対象外の費用や家族の条件は原本と確認してください。</p><div class="report-panel"><h2>受診者別の差引医療費</h2>${[...people].map(([name,total])=>`<div class="category-row"><span>${esc(name)}</span><strong>${yen(total)}</strong></div>`).join('')||'<div class="empty-row">まだ明細がありません。</div>'}</div><div class="report-panel"><h2>通常の医療費控除額（試算）</h2><div class="form-grid">${field('申告する人の総所得金額等（円）',`<input type="number" min="0" step="1" id="med-income" placeholder="年収ではなく所得金額等" value="${esc(medicalIncome)}">`,true)}</div><div class="category-row"><span>確認済みの差引医療費</span><strong>${yen(confirmed.net)}</strong></div><div class="category-row"><span>医療費控除額の目安</span><strong id="med-deduction">${medicalIncome===''||medicalDeduction(confirmed.net,Number(medicalIncome))===null?'未計算':yen(medicalDeduction(confirmed.net,Number(medicalIncome)))}</strong></div><p class="report-note">確認済みの明細のみで試算。入力した所得金額は保存しません。対象となる費用・負担者・生計を一にする家族の条件を確認してください。セルフメディケーション税制や還付額の計算は対象外です。</p></div><div class="report-panel"><h2>医療費明細</h2>${list.length?list.map(r=>`<button class="receipt-row" data-action="medical-edit" data-medical-id="${esc(r.id)}"><span><span class="row-merchant">${esc(r.provider)}</span><span class="row-meta">${esc(r.date)} · ${esc(r.patient||'受診者未設定')} · ${esc(r.type)}${r.pending?' · 要確認':''}</span></span><span class="row-amount">${yen(Math.max(0,r.amount-r.compensation))}</span></button>`).join(''):'<div class="empty-row">医療費の登録はありません。</div>'}</div><p class="report-note">医療費控除の対象判定・申告書作成は行いません。<a href="https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/1120.htm" target="_blank" rel="noopener noreferrer">国税庁 医療費控除</a></p>`;
 }
 async function editMedical(original){
  const r={...original},existing=medical.some(x=>x.id===r.id);
@@ -213,6 +250,8 @@ document.addEventListener('click',async e=>{
  switch(action){
   case 'help':help();break;
   case 'medical-scan':await startLiveScanner('medical');break;
+  case 'medical-long-scan':await startLiveScanner('medical',true);break;
+  case 'business-long-scan':await startLiveScanner('business',true);break;
   case 'medical-add':await editMedical({id:uid(),date:today(),provider:'',patient:'',type:'診療・治療',amount:null,compensation:0,memo:'',pending:true});break;
   case 'medical-edit':{const r=medical.find(x=>x.id===e.target.closest('[data-medical-id]')?.dataset.medicalId);if(r)await editMedical(r);break;}
   case 'medical-csv':download(medicalCSV(medical.filter(r=>r.date.startsWith(year))),`KEIHI-${year}-医療費.csv`,'text/csv;charset=utf-8');break;
@@ -272,7 +311,7 @@ document.addEventListener('change',async e=>{const el=e.target;
   else{settings.persistence=true;storageFailed=false;$('#fatal-notice').hidden=true;}persist();renderSettings();
  }
 });
-$('#camera-button').onclick=()=>startLiveScanner('business');$('#live-read').onclick=scanLiveFrame;$('#live-close').onclick=stopLiveScanner;$('#live-scanner').addEventListener('cancel',e=>{e.preventDefault();stopLiveScanner();});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLiveScanner();});$('#photo-button').onclick=()=>$('#photo-input').click();$('#manual-button').onclick=makeManual;
+$('#camera-button').onclick=()=>startLiveScanner('business');$('#live-read').onclick=scanLiveFrame;$('#live-finish').onclick=finishContinuousScan;$('#live-close').onclick=stopLiveScanner;$('#live-scanner').addEventListener('cancel',e=>{e.preventDefault();stopLiveScanner();});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLiveScanner();});$('#photo-button').onclick=()=>$('#photo-input').click();$('#manual-button').onclick=makeManual;
 for(const id of ['photo-input'])$('#'+id).onchange=e=>{const files=Array.from(e.target.files);e.target.value='';selectFiles(files);};
 $('#restore-input').onchange=e=>{const file=e.target.files[0];e.target.value='';restoreFile(file);};
 $('#sample-button').onclick=async()=>{if(draft||photo){if(!await confirm('サンプルを開く','未登録の内容を破棄してサンプルを開きます。','サンプルを開く'))return;}await leaveDraft(false);sample=true;draft=parseReceipt([{text:'くらしと仕事の店'},{text:'2026年11月08日'},{text:'作業用手袋 1,980',marked:true},{text:'クーポン値引 -200'},{text:'ノート 680',marked:true},{text:'食材 498'},{text:'家庭用洗剤 1,250'},{text:'小計 4,208'},{text:'会計クーポン -100'},{text:'合計 4,108'}],{hasHighlight:true});draft.category='消耗品費';switchView('scan');renderWorkbench();};
