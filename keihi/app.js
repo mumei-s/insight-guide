@@ -41,7 +41,7 @@ function defaultProfile(d){const p=settings.profiles.find(p=>p.id==='business')|
 function categoryOptions(value,inherit=false){return (inherit?'<option value="">領収証の科目を使う</option>':'')+CATEGORIES.map(c=>`<option value="${esc(c)}" ${c===value?'selected':''}>${esc(c)}</option>`).join('');}
 function profileOptions(value){return `<option value="custom" ${value==='custom'?'selected':''}>個別に指定</option>`+settings.profiles.map(p=>`<option value="${esc(p.id)}" ${p.id===value?'selected':''}>${esc(p.name)}${p.ratio===null?'（未設定）':` · ${p.ratio}%`}</option>`).join('');}
 function stopLiveScanner(){
- if(continuousReading){continuousReading=false;releaseOCR();}if(continuousFrame){continuousFrame.width=continuousFrame.height=1;continuousFrame=null;}continuous=false;continuousLines=[];continuousConfidence=100;continuousColorCast=false;continuousLast=null;continuousBlocked=false;continuousParts=0;
+ if(continuous){continuousReading=false;releaseOCR();}if(continuousFrame){continuousFrame.width=continuousFrame.height=1;continuousFrame=null;}continuous=false;continuousLines=[];continuousConfidence=100;continuousColorCast=false;continuousLast=null;continuousBlocked=false;continuousParts=0;
  cameraSession++;clearInterval(cameraTimer);cameraTimer=null;
  if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
  const video=$('#live-video');if(video){video.pause();video.srcObject=null;}
@@ -158,11 +158,12 @@ async function scanContinuousFrame(){
  const session=cameraSession,status=$('#live-status');continuousReading=true;$('#live-read').disabled=true;$('#live-finish').disabled=true;
  const frame=document.createElement('canvas'),scale=Math.min(1,5000/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(7000000/(video.videoWidth*video.videoHeight)));
  frame.width=Math.max(1,Math.round(video.videoWidth*scale));frame.height=Math.max(1,Math.round(video.videoHeight*scale));frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);continuousFrame=frame;
- status.textContent='この範囲を認識中… ゆっくり移動し、読み取り済みの範囲を重ねてください。';
+ status.textContent='認識中… 次の範囲へゆっくり移動してください（重なりを残す）。';
  try{
   const result=await recognizePhoto(frame,()=>{},{recoverTotal:false});
   if(session!==cameraSession||!continuous)return;
-  const joined=mergeScanLines(continuousLines,result.lines);
+  const completeLines=result.lines.filter(l=>!l.bbox||(l.bbox.y0>2&&l.bbox.y1<frame.height-2));
+  const joined=mergeScanLines(continuousLines,completeLines);
   if(!joined.ok){continuousBlocked=true;status.textContent=joined.reason==='empty'?'文字が読めません。カメラを近づけて再読取してください。':'前の範囲と照合できません。少し上へ戻って重ねてください。';return;}
   continuousLines=joined.lines;continuousBlocked=false;if(joined.added){continuousParts++;continuousConfidence=Math.min(continuousConfidence,result.confidence);continuousColorCast=continuousColorCast||result.possibleColorCast;}
   $('#live-parts').textContent='読取済み '+continuousParts+'範囲 / '+continuousLines.length+'行';
