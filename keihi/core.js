@@ -142,3 +142,24 @@ export function readBackup(text){
  }
  return clean;
 }
+
+export const MEDICAL_TYPES=['診療・治療','医薬品購入','通院交通費','その他の医療費'];
+export function parseMedicalReceipt(lines){
+ const d=parseReceipt(lines);const text=lines.map(l=>normalize(typeof l==='string'?l:l.text));let amount=null,confidence=0;
+ // Prefer actual patient payment; never use medical points or the full insurer-inclusive charge.
+ for(const l of lines){const t=normalize(typeof l==='string'?l:l.text),c=compact(t);if(/^(?:今回(?:の)?(?:お?支払(?:い)?(?:額|金額)|請求額|領収額)|(?:患者|窓口|自己)(?:負担|支払)(?:額|金額)?|領収(?:金額|額)|お?支払(?:い)?(?:金額|額))/.test(c)&&!/点数|累計|未収|前回|保険者/.test(c)){const a=amountAtEnd(t);if(a&&a.amount>=0){amount=a.amount;confidence=typeof l==='string'?100:l.confidence??0;}}}
+ if(amount===null&&d.declaredTotal!==null){amount=d.declaredTotal;confidence=0;}
+ const provider=text.find(t=>/病院|医院|クリニック|薬局|診療所|歯科/.test(t)&&!/領収|明細|点数|電話|住所/.test(t))||d.merchant;
+ return {id:uid(),date:d.date,provider,patient:'',type:/薬局/.test(provider)?'医薬品購入':'診療・治療',amount,compensation:0,memo:'',pending:true,confidence};
+}
+export function validateMedical(r){
+ return !!(r&&typeof r.id==='string'&&validDate(r.date)&&typeof r.provider==='string'&&r.provider.trim()&&MEDICAL_TYPES.includes(r.type)&&Number.isSafeInteger(r.amount)&&r.amount>=0&&r.amount<=999999999&&Number.isSafeInteger(r.compensation)&&r.compensation>=0&&r.compensation<=999999999);
+}
+export function readMedicalBackup(text){
+ const data=JSON.parse(text);const rows=data.medical||[];if(!Array.isArray(rows)||rows.length>50000)throw Error('医療費明細が不正です。');
+ const ids=new Set();return rows.map(r=>{if(!validateMedical(r)||ids.has(r.id))throw Error('医療費明細が不正です。');ids.add(r.id);return {id:r.id.slice(0,100),date:r.date,provider:r.provider.slice(0,300),patient:String(r.patient??'').slice(0,100),type:r.type,amount:r.amount,compensation:r.compensation,memo:String(r.memo??'').slice(0,2000),pending:r.pending!==false};});
+}
+export function summarizeMedical(records,year){
+ const rows=records.filter(r=>r.date.startsWith(String(year)));return {count:rows.length,paid:rows.reduce((s,r)=>s+r.amount,0),compensation:rows.reduce((s,r)=>s+Math.min(r.amount,r.compensation),0),net:rows.reduce((s,r)=>s+Math.max(0,r.amount-r.compensation),0),pending:rows.filter(r=>r.pending).length};
+}
+export function medicalCSV(rows){return '\ufeff'+[['支払日','医療を受けた人','病院・薬局等','区分','支払額','補填額','差引額','確認状態','メモ'],...rows.map(r=>[r.date,r.patient,r.provider,r.type,r.amount,r.compensation,Math.max(0,r.amount-r.compensation),r.pending?'要確認':'確認済み',r.memo])].map(row=>row.map(csvCell).join(',')).join('\r\n');}
