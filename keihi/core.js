@@ -170,3 +170,26 @@ export function medicalDeduction(net, income){
  const threshold=Math.min(100000,Math.floor(income/20));
  return Math.min(2000000,Math.max(0,net-threshold));
 }
+
+/* Continuous scan joins text only. Never guess missing pages or deduplicate
+   by product name alone; genuine repeated purchases must be preserved. */
+const scanKey=l=>normalize(l?.text??'').replace(/\s+/g,'').trim();
+export function mergeScanLines(previous,incoming){
+ const next=incoming.filter(l=>scanKey(l)).map(l=>({text:l.text,marked:!!l.marked,confidence:l.confidence??0}));
+ if(!next.length)return {ok:false,reason:'empty',lines:previous,added:0};
+ if(!previous.length)return {ok:true,lines:next,added:next.length};
+ const a=previous.map(scanKey),b=next.map(scanKey);
+ const limit=Math.min(a.length,b.length,80);let overlap=0;
+ for(let n=limit;n>=2;n--){
+   if(a.slice(-n).every((k,i)=>k===b[i])&&new Set(b.slice(0,n)).size>=2){overlap=n;break;}
+ }
+ // A fully contained scan is not new content (including repeated stationary views).
+ if(!overlap){
+  for(let i=0;i<=a.length-b.length;i++){if(b.every((k,j)=>k===a[i+j]))return {ok:true,lines:previous,added:0};}
+  return {ok:false,reason:'overlap',lines:previous,added:0};
+ }
+ const lines=previous.map(l=>({...l}));
+ for(let i=0;i<overlap;i++){const j=lines.length-overlap+i;lines[j].marked=!!(lines[j].marked||next[i].marked);lines[j].confidence=Math.max(lines[j].confidence??0,next[i].confidence??0);}
+ lines.push(...next.slice(overlap));
+ return {ok:true,lines,added:next.length-overlap};
+}
