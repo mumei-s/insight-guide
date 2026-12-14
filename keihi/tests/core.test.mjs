@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseReceipt,calculate,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
+import {parseReceipt,calculate,canAutoScan,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
 import {isMarkerPixel,markerCoverage,groupOCRRows} from '../ocr.js';
 const fixture=()=>parseReceipt([{text:'くらしと仕事の店'},{text:'2026年11月08日'},{text:'作業用手袋 1,980',marked:true},{text:'クーポン値引 -200'},{text:'ノート 680',marked:true},{text:'食材 498'},{text:'家庭用洗剤 1,250'},{text:'小計 4,208'},{text:'会計クーポン -100'},{text:'合計 4,108'}],{hasHighlight:true});
 function ready(d){d.category='消耗品費';d.acknowledged=true;return d;}
@@ -32,3 +32,21 @@ test('receipt total recovery accepts spaced and full-width total labels and digi
 test('subtotals, coupons, quantities and bare amounts never become receipt totals',()=>{for(const t of ['小計 4108','商品合計 4208','合計クーポン -100','合計点数 4','合計数量 4','4,108','合計'])assert.equal(receiptTotalAmount(t),null,t);});
 test('item counts after a printed total do not overwrite the monetary total',()=>{assert.equal(parseReceipt(['お店','ノート 100','合計 100','合計点数 1']).declaredTotal,100);});
 test('uncertain total OCR requires a visible review warning',()=>{const d=parseReceipt(['お店','ノート 100',{text:'合計 100',confidence:60}]);assert.ok(d.warnings.some(w=>w.includes('支払総額の文字')));});
+
+test('live scan automatically aggregates balanced clear receipts and preserves review state on restore',()=>{
+ const d=fixture();assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],95),true);
+ d.scanPending=true;d.acknowledged=true;d.paperRef='202611-001';
+ const r=recordFromDraft(d,DEFAULT_SETTINGS);
+ assert.equal(r.expense,2402);assert.equal(r.scanPending,true);
+ assert.equal(summarize([r],2026).total,2402);
+ const restored=readBackup(JSON.stringify({format:'keihi-local',version:1,records:[r]}))[0];
+ assert.equal(restored.scanPending,true);assert.equal(restored.expense,2402);
+ assert.equal(draftFromRecord(restored).acknowledged,false);
+ assert.match(toCSV([r]),/スキャン仮登録・要確認/);
+ assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[r],95),false);
+});
+test('live scan requires review for ambiguous or unbalanced OCR',()=>{
+ const d=fixture();assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],70),false);
+ d.declaredTotal=4109;assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],95),false);
+ d.declaredTotal=4108;d.warnings=['確認'];assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],95),false);
+});
