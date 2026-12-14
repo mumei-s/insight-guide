@@ -67,7 +67,7 @@ jobs:
               await page.locator('#camera-button').click();
               await page.locator('#live-read').waitFor();
               await page.locator('#live-read:enabled').waitFor();
-              if(await page.locator('#live-scanner').isVisible())await page.locator('#live-read').click();
+              await page.locator('#live-scanner').waitFor({state:'hidden',timeout:15000});
               await page.locator('#overview-count:text-is("1"), [data-field="declaredTotal"]').first().waitFor({state:'attached',timeout:180000});
               assert.equal(await page.locator('#live-scanner').isVisible(),false);
               assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
@@ -95,6 +95,32 @@ jobs:
               assert.match(await page.locator('#medical-view').innerText(),/20,000/);
               await page.reload();
               assert.match(await page.locator('#medical-view').innerText(),/20,000/);
+              await page.locator('#med-income').fill('100000');
+              assert.match(await page.locator('#med-deduction').innerText(),/15,000/);
+              const medFixture=await context.newPage();
+              await medFixture.setViewportSize({width:820,height:1060});
+              await medFixture.setContent('<style>body{margin:0;background:white;color:#111;font:36px "Noto Sans CJK JP",sans-serif}main{width:720px;margin:30px auto}h1{font-size:48px}p{display:flex;justify-content:space-between;margin:25px 0}hr{border:1px solid #222}b{font-size:48px}</style><main><h1>みらい病院</h1><p>2026年12月14日</p><p>診療費領収書</p><hr><p><span>診療点数</span><span>12,500</span></p><p><span>総医療費</span><span>125,000</span></p><p><span>患者負担額</span><span>37,500</span></p><p><span>公費負担額</span><span>12,500</span></p><hr><p><b>今回お支払額</b><b>25,000</b></p></main>');
+              await medFixture.evaluate(()=>document.fonts.ready);
+              const medPng=await medFixture.screenshot();await medFixture.close();
+              await page.evaluate(async src=>{
+                const img=new Image();img.src=src;await img.decode();
+                const canvas=document.createElement('canvas');canvas.width=img.width;canvas.height=img.height;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);
+                const stream=canvas.captureStream(10);window.testStream=stream;
+                const tick=setInterval(()=>{if(stream.getTracks().every(t=>t.readyState==='ended'))clearInterval(tick);else ctx.drawImage(img,0,0);},100);
+                navigator.mediaDevices.getUserMedia=async()=>stream;
+              },'data:image/png;base64,'+medPng.toString('base64'));
+              await page.locator('#medical-view [data-action="medical-scan"]').click();
+              await page.locator('#live-read:enabled').waitFor();
+              await page.locator('#live-scanner').waitFor({state:'hidden',timeout:15000});
+              await page.locator('#medical-view .receipt-row:has-text("みらい"), #med-amount').first().waitFor({state:'visible',timeout:180000});
+              assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
+              assert.equal(await page.locator('#photo-stage canvas').count(),0);
+              if(await page.locator('#med-amount').isVisible()){
+                assert.equal(await page.locator('#med-amount').inputValue(),'25000');
+                await page.locator('#med-patient').fill('本人');
+                await page.locator('#dialog-actions button[value="yes"]').click();
+              }
+              assert.match(await page.locator('#medical-view').innerText(),/25,000/);
               assert.deepEqual(errors,[]);
               console.log('Mobile sample, allocation and end-to-end synthetic receipt OCR passed.');
             } finally { await browser.close(); }
