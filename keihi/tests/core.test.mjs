@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseReceipt,calculate,canAutoScan,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalCSV,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
+import {parseReceipt,calculate,canAutoScan,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
 import {isMarkerPixel,markerCoverage,groupOCRRows} from '../ocr.js';
 const fixture=()=>parseReceipt([{text:'くらしと仕事の店'},{text:'2026年11月08日'},{text:'作業用手袋 1,980',marked:true},{text:'クーポン値引 -200'},{text:'ノート 680',marked:true},{text:'食材 498'},{text:'家庭用洗剤 1,250'},{text:'小計 4,208'},{text:'会計クーポン -100'},{text:'合計 4,108'}],{hasHighlight:true});
 function ready(d){d.category='消耗品費';d.acknowledged=true;return d;}
@@ -62,4 +62,17 @@ test('medical receipt uses patient payment not insurance points and keeps ledger
 test('medical receipt without actual patient payment is not auto registered',()=>{
  const r=parseMedicalReceipt(['みらい病院','2026年12月14日','診療点数 12000','総医療費 120000']);
  assert.equal(r.amount,null);assert.equal(validateMedical(r),false);
+});
+
+test('ordinary medical deduction uses the income threshold and 2 million yen cap',()=>{
+ assert.equal(medicalDeduction(150000,3000000),50000);
+ assert.equal(medicalDeduction(150000,1000000),100000);
+ assert.equal(medicalDeduction(10000,3000000),0);
+ assert.equal(medicalDeduction(3000000,3000000),2000000);
+ assert.equal(medicalDeduction(10000,-1),null);
+});
+test('actual medical payment takes precedence over subsequent patient liability and billing',()=>{
+ const r=parseMedicalReceipt(['みらい病院','2026年12月14日','今回お支払額 25000','患者負担額 37500','今回請求額 40000']);
+ assert.equal(r.amount,25000);
+ assert.equal(parseMedicalReceipt(['みらい病院','2026年12月14日','今回請求額 40000']).confidence,0);
 });
