@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseReceipt,calculate,canAutoScan,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
+import {parseReceipt,calculate,canAutoScan,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalCSV,draftFromRecord,roundRatio,apportion,validateDraft,recordFromDraft,readBackup,toCSV,summarize,findDuplicates,DEFAULT_SETTINGS,receiptTotalAmount} from '../core.js';
 import {isMarkerPixel,markerCoverage,groupOCRRows} from '../ocr.js';
 const fixture=()=>parseReceipt([{text:'くらしと仕事の店'},{text:'2026年11月08日'},{text:'作業用手袋 1,980',marked:true},{text:'クーポン値引 -200'},{text:'ノート 680',marked:true},{text:'食材 498'},{text:'家庭用洗剤 1,250'},{text:'小計 4,208'},{text:'会計クーポン -100'},{text:'合計 4,108'}],{hasHighlight:true});
 function ready(d){d.category='消耗品費';d.acknowledged=true;return d;}
@@ -49,4 +49,17 @@ test('live scan requires review for ambiguous or unbalanced OCR',()=>{
  const d=fixture();assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],70),false);
  d.declaredTotal=4109;assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],95),false);
  d.declaredTotal=4108;d.warnings=['確認'];assert.equal(canAutoScan(d,DEFAULT_SETTINGS,[],95),false);
+});
+
+test('medical receipt uses patient payment not insurance points and keeps ledger separate',()=>{
+ const r=parseMedicalReceipt(['みらい病院','2026年12月14日','診療点数 12500','総医療費 125000','患者負担額 37500','今回お支払額 25000']);
+ assert.equal(r.amount,25000);assert.equal(r.provider,'みらい病院');assert.equal(validateMedical(r),true);
+ r.patient='本人';r.compensation=30000;
+ const other={...r,id:'other',amount:6000,compensation:0};
+ assert.deepEqual(summarizeMedical([r,other],2026),{count:2,paid:31000,compensation:25000,net:6000,pending:2});
+ assert.equal(readMedicalBackup(JSON.stringify({medical:[r]}))[0].amount,25000);assert.match(medicalCSV([r]),/本人/);
+});
+test('medical receipt without actual patient payment is not auto registered',()=>{
+ const r=parseMedicalReceipt(['みらい病院','2026年12月14日','診療点数 12000','総医療費 120000']);
+ assert.equal(r.amount,null);assert.equal(validateMedical(r),false);
 });
