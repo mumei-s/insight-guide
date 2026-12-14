@@ -1,4 +1,4 @@
-import {receiptTotalAmount} from './core.js?v=20261109-2';
+import {receiptTotalAmount} from './core.js?v=20261214-longscan';
 let worker=null,loading=null,activeRun=0,workerGeneration=0,progressCallback=()=>{};
 const asset=path=>new URL(path,import.meta.url).href;
 export function isMarkerPixel(r,g,b){
@@ -47,7 +47,7 @@ export function groupOCRRows(lines){
  }
  return groups.map(g=>{const p=g.parts.sort((a,b)=>a.bbox.x0-b.bbox.x0);return {text:p.map(l=>l.text.trim()).join(' '),confidence:Math.min(...p.map(l=>l.confidence??100)),bbox:{x0:Math.min(...p.map(l=>l.bbox.x0)),x1:Math.max(...p.map(l=>l.bbox.x1)),y0:Math.min(...p.map(l=>l.bbox.y0)),y1:Math.max(...p.map(l=>l.bbox.y1))}};});
 }
-export async function recognizePhoto(canvas,onProgress=()=>{}){
+export async function recognizePhoto(canvas,onProgress=()=>{},{recoverTotal=true}={}){
  const run=++activeRun;const isCancelled=()=>run!==activeRun;progressCallback=onProgress;await loadEngine();if(isCancelled())throw Error('読み取りを中止しました。');
  if(!worker){
   const generation=++workerGeneration;const made=await globalThis.Tesseract.createWorker('jpn',1,{workerPath:asset('./vendor/worker.min.js'),corePath:asset('./vendor/core'),langPath:asset('./vendor/lang'),cacheMethod:'none',gzip:true,logger:m=>{if(generation===workerGeneration)progressCallback({label:labels[m.status]||'領収証を解析しています',progress:m.status==='recognizing text'?Math.round(m.progress*100):null});},errorHandler:()=>{} });
@@ -58,7 +58,7 @@ export async function recognizePhoto(canvas,onProgress=()=>{}){
  let data,extraLines=[];
  try{
   ({data}=await worker.recognize(processed.canvas,{}, {text:true,blocks:true}));
-  if(!data.text.split('\n').some(t=>receiptTotalAmount(t)!==null)&&!isCancelled()){
+  if(recoverTotal&&!data.text.split('\n').some(t=>receiptTotalAmount(t)!==null)&&!isCancelled()){
    // Rules/bold print can hide the total in a single-block pass. Read the lower
    // original image again; only total metadata is merged, never extra purchases.
    onProgress({label:'支払総額を追加で確認しています',progress:null});
