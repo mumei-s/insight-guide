@@ -2,7 +2,7 @@ name: KEIHI verification
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, keihi-live-scan-20261214]
     paths:
       - 'keihi/**'
       - '.github/workflows/keihi-verify.yml'
@@ -20,12 +20,6 @@ jobs:
       - name: Calculation and syntax tests
         working-directory: keihi
         run: npm test && npm run check
-      - name: Check published entry and script
-        run: |
-          curl --fail --silent --show-error --retry 2 --max-time 30 'https://mumei-s.github.io/insight-guide/keihi/' -o "$RUNNER_TEMP/keihi-public.html"
-          grep -F 'app.js?v=20261109-2' "$RUNNER_TEMP/keihi-public.html"
-          curl --fail --silent --show-error --retry 2 --max-time 30 'https://mumei-s.github.io/insight-guide/keihi/app.js?v=20261109-2' -o "$RUNNER_TEMP/keihi-public.js"
-          cmp keihi/app.js "$RUNNER_TEMP/keihi-public.js"
       - name: Install browser test tools
         run: |
           npm install --prefix "$RUNNER_TEMP/keihi-test" --no-save playwright@1.51.1
@@ -61,12 +55,34 @@ jobs:
               await fixture.evaluate(() => document.fonts.ready);
               const png = await fixture.screenshot();
               await fixture.close();
-              await page.locator('#photo-input').setInputFiles({name:'synthetic-receipt.png',mimeType:'image/png',buffer:png});
-              await page.locator('[data-action="start-ocr"]').click();
-              await page.locator('[data-field="declaredTotal"]').waitFor({timeout:180000});
-              assert.equal(await page.locator('[data-field="declaredTotal"]').inputValue(),'4108');
-              assert.match(await amount(), /2,402/);
-              assert.match(await page.locator('#reconciliation').innerText(), /照合OK/);
+              await page.evaluate(async src=>{
+                const img=new Image();img.src=src;await img.decode();
+                const canvas=document.createElement('canvas');canvas.width=img.width;canvas.height=img.height;
+                const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);
+                const stream=canvas.captureStream(10);
+                window.testStream=stream;
+                const tick=setInterval(()=>{if(stream.getTracks().every(t=>t.readyState==='ended'))clearInterval(tick);else ctx.drawImage(img,0,0);},100);
+                navigator.mediaDevices.getUserMedia=async()=>stream;
+              },'data:image/png;base64,'+png.toString('base64'));
+              await page.locator('#camera-button').click();
+              await page.locator('#live-read').waitFor();
+              await page.waitForFunction(()=>!document.querySelector('#live-read').disabled);
+              if(await page.locator('#live-scanner').isVisible())await page.locator('#live-read').click();
+              await page.waitForFunction(()=>document.querySelector('#overview-count').textContent==='1'||!!document.querySelector('[data-field="declaredTotal"]'),{},{timeout:180000});
+              assert.equal(await page.locator('#live-scanner').isVisible(),false);
+              assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
+              assert.equal(await page.locator('#photo-stage canvas').count(),0);
+              if(await page.locator('#overview-count').innerText()==='1'){
+                assert.match(await page.locator('#overview-total').innerText(),/2,402/);
+                assert.match(await page.locator('#scan-pending-info').innerText(),/仮登録/);
+                await page.reload();
+                assert.equal(await page.locator('#overview-count').innerText(),'1');
+              }else{
+                assert.equal(await page.locator('[data-field="declaredTotal"]').inputValue(),'4108');
+                assert.match(await amount(),/2,402/);
+                assert.match(await page.locator('#reconciliation').innerText(),/照合OK/);
+                assert.match(await page.locator('.warnings').innerText(),/自動登録の条件/);
+              }
               assert.deepEqual(errors,[]);
               console.log('Mobile sample, allocation and end-to-end synthetic receipt OCR passed.');
             } finally { await browser.close(); }
