@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -20,11 +20,17 @@ jobs:
       - name: Calculation and syntax tests
         working-directory: keihi
         run: npm test && npm run check
+      - name: Check published entry and script
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 30 'https://mumei-s.github.io/insight-guide/keihi/' -o "$RUNNER_TEMP/keihi-public.html"
+          grep -F 'app.js?v=20261109-2' "$RUNNER_TEMP/keihi-public.html"
+          curl --fail --silent --show-error --retry 2 --max-time 30 'https://mumei-s.github.io/insight-guide/keihi/app.js?v=20261109-2' -o "$RUNNER_TEMP/keihi-public.js"
+          cmp keihi/app.js "$RUNNER_TEMP/keihi-public.js"
       - name: Install browser test tools
         run: |
           npm install --prefix "$RUNNER_TEMP/keihi-test" --no-save playwright@1.51.1
           "$RUNNER_TEMP/keihi-test/node_modules/.bin/playwright" install --with-deps chromium
-          sudo apt-get install -y fonts-noto-cjk
+          sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
       - name: Verify browser sample and actual OCR
         run: |
           python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/keihi-server.log" 2>&1 &
