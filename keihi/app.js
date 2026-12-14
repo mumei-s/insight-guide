@@ -57,16 +57,19 @@ async function startLiveScanner(mode='business'){
   if(session!==cameraSession||!dialog.open){stream.getTracks().forEach(t=>t.stop());return;}
   cameraStream=stream;video.srcObject=stream;await video.play();
   if(session!==cameraSession)return;$('#live-read').disabled=false;status.textContent='紙全体を画面に入れ、動かさずに合わせてください。';
-  const tiny=document.createElement('canvas');tiny.width=80;tiny.height=60;const ctx=tiny.getContext('2d',{willReadFrequently:true});let previous=null,stable=0;
+  $('#live-close').focus();
+  const tiny=document.createElement('canvas');tiny.width=160;tiny.height=120;const ctx=tiny.getContext('2d',{willReadFrequently:true});let previous=null,stable=0,lastEdit=0;
+  for(const id of ['scan-patient','scan-profile','scan-category']){const el=$('#'+id);el.oninput=el.onchange=()=>{lastEdit=Date.now();stable=0;};}
   cameraTimer=setInterval(()=>{
    if(session!==cameraSession||video.readyState<2||!video.videoWidth)return;
-   ctx.drawImage(video,0,0,80,60);const pixels=ctx.getImageData(0,0,80,60).data;
-   const gray=new Uint8Array(4800);let light=0,dark=0,edges=0,delta=0;
-   for(let y=0;y<60;y++)for(let x=0;x<80;x++){const i=y*80+x,p=i*4,g=gray[i]=Math.round((pixels[p]+pixels[p+1]+pixels[p+2])/3);if(x>3&&x<77&&y>2&&y<58){if(g>165)light++;if(g<110)dark++;if(x>4&&Math.abs(g-gray[i-1])>27)edges++;}if(previous)delta+=Math.abs(g-previous[i]);}
-   const looksLikePaper=light>900&&dark>12&&edges>16;
-   stable=looksLikePaper&&previous&&delta/4800<5?stable+1:0;previous=gray;
+   ctx.drawImage(video,0,0,160,120);const pixels=ctx.getImageData(0,0,160,120).data,gray=new Uint8Array(19200);let light=0,edges=0,delta=0,min=255,max=0;
+   for(let i=0;i<19200;i++){const p=i*4,g=gray[i]=Math.round((pixels[p]+pixels[p+1]+pixels[p+2])/3);if(g>150)light++;min=Math.min(min,g);max=Math.max(max,g);if(i%160&&Math.abs(g-gray[i-1])>20)edges++;if(previous)delta+=Math.abs(g-previous[i]);}
+   const looksLikePaper=light>1600&&max-min>45&&edges>12;
+   const still=!!previous&&delta/19200<7;
+   const typing=scanMode==='medical'&&document.activeElement===$('#scan-patient');
+   stable=looksLikePaper&&still&&!typing&&Date.now()-lastEdit>1000?stable+1:0;previous=gray;
    status.textContent=looksLikePaper?(stable>1?'領収証を検出・読み取り準備中…':'そのまま動かさずに保持してください。'):'明るい場所で、文字と紙全体を画面に入れてください。';
-   if(stable>=5&&!$('#scan-patient').matches(':focus')&&!$('#scan-profile').matches(':focus')&&!$('#scan-category').matches(':focus')){clearInterval(cameraTimer);cameraTimer=null;void scanLiveFrame();}
+   if(stable>=4){clearInterval(cameraTimer);cameraTimer=null;void scanLiveFrame();}
   },350);
  }catch(e){if(session===cameraSession){stopLiveScanner();toast('カメラを開けません。ブラウザのカメラ許可を確認してください。');}}
 }
