@@ -1,5 +1,5 @@
-import {VERSION,CATEGORIES,DEFAULT_SETTINGS,uid,yen,parseReceipt,calculate,canAutoScan,mergeScanLines,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,MEDICAL_TYPES,validateDraft,recordFromDraft,draftFromRecord,findDuplicates,summarize,toCSV,summaryCSV,readBackup,ratioValue} from './core.js?v=20261214-longscan';
-import {loadPhoto,rotatePhoto,cropPhoto,recognizePhoto,cancelOCR,releaseOCR} from './ocr.js?v=20261214-longscan';
+import {VERSION,CATEGORIES,DEFAULT_SETTINGS,uid,yen,parseReceipt,calculate,canAutoScan,mergeScanLines,parseMedicalReceipt,validateMedical,readMedicalBackup,summarizeMedical,medicalDeduction,medicalCSV,MEDICAL_TYPES,validateDraft,recordFromDraft,draftFromRecord,findDuplicates,summarize,toCSV,summaryCSV,readBackup,ratioValue} from './core.js?v=20261218-scanfix';
+import {loadPhoto,rotatePhoto,cropPhoto,recognizePhoto,cancelOCR,releaseOCR} from './ocr.js?v=20261218-scanfix';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=name=>`<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -8,7 +8,8 @@ const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'num
 let settings=structuredClone(DEFAULT_SETTINGS),records=[],medical=[],view='scan',year=today().slice(0,4),draft=null,photo=null,queue=[],queueTotal=0,queueDone=0,busy=false,sample=false,photoHash='',cropMode=false,cropRect=null,toastTimer=null,loadingPhoto=false,filters={query:'',month:'',category:''},storageFailed=false;
 let dialogResolve=null,wakeLock=null,ocrToken=0;
 let cameraStream=null,cameraTimer=null,cameraSession=0,scanProfileId='business',scanCategory='未分類',scanMode='business',medicalDraft=null,medicalIncome='';
-let continuous=false,continuousLines=[],continuousReading=false,continuousFrame=null,continuousConfidence=100,continuousColorCast=false,continuousLast=null,continuousBlocked=false,continuousParts=0;
+let continuous=false,continuousLines=[],continuousReading=false,continuousFrame=null,continuousConfidence=100,continuousColorCast=false,continuousLast=null,continuousBlocked=false,continuousParts=0,continuousStarted=false,continuousFinishing=false,continuousQueue=[],continuousLastCapture=0,continuousProgress='',continuousCaptureError=false;
+const MAX_SCAN_QUEUE=6;
 function toast(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').hidden=false;toastTimer=setTimeout(()=>$('#toast').hidden=true,5500);}
 function modal(title,body,buttons=[{value:'ok',label:'閉じる',primary:true}]){
  const dialog=$('#dialog');if(dialog.open){dialog.close('cancel');dialogResolve?.('cancel');}
@@ -41,7 +42,7 @@ function defaultProfile(d){const p=settings.profiles.find(p=>p.id==='business')|
 function categoryOptions(value,inherit=false){return (inherit?'<option value="">領収証の科目を使う</option>':'')+CATEGORIES.map(c=>`<option value="${esc(c)}" ${c===value?'selected':''}>${esc(c)}</option>`).join('');}
 function profileOptions(value){return `<option value="custom" ${value==='custom'?'selected':''}>個別に指定</option>`+settings.profiles.map(p=>`<option value="${esc(p.id)}" ${p.id===value?'selected':''}>${esc(p.name)}${p.ratio===null?'（未設定）':` · ${p.ratio}%`}</option>`).join('');}
 function stopLiveScanner(){
- if(continuous){continuousReading=false;releaseOCR();}if(continuousFrame){continuousFrame.width=continuousFrame.height=1;continuousFrame=null;}continuous=false;continuousLines=[];continuousConfidence=100;continuousColorCast=false;continuousLast=null;continuousBlocked=false;continuousParts=0;
+ if(continuous){continuousReading=false;releaseOCR();}for(const f of continuousQueue){f.width=f.height=1;}continuousQueue=[];continuousStarted=false;continuousFinishing=false;continuousLastCapture=0;continuousProgress='';continuousCaptureError=false;if(continuousFrame){continuousFrame.width=continuousFrame.height=1;continuousFrame=null;}continuous=false;continuousLines=[];continuousConfidence=100;continuousColorCast=false;continuousLast=null;continuousBlocked=false;continuousParts=0;
  cameraSession++;clearInterval(cameraTimer);cameraTimer=null;
  if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
  const video=$('#live-video');if(video){video.pause();video.srcObject=null;}
@@ -52,13 +53,13 @@ async function startLiveScanner(mode='business',long=false){
  if(draft||photo){if(!await confirm('次の領収証をスキャン','未登録の明細を破棄して、新しい領収証を読み取ります。','スキャン開始'))return;await leaveDraft(false);}
  if(!navigator.mediaDevices?.getUserMedia){toast('カメラのライブ読取にはHTTPSとカメラ対応ブラウザが必要です。写真は作成しません。');return;}
  scanMode=mode==='medical'?'medical':'business';stopLiveScanner();continuous=long;const session=++cameraSession;const dialog=$('#live-scanner'),video=$('#live-video'),status=$('#live-status');
- $('#live-title').textContent=(scanMode==='medical'?'医療費':'事業経費')+(continuous?' · 連続スキャン':'スキャン');$('#live-finish').hidden=!continuous;$('#live-finish').disabled=true;$('#live-parts').hidden=!continuous;$('#live-parts').textContent='読取済み 0範囲';$('#live-read').textContent=continuous?'この範囲を読み取る':'今すぐ読み取る';$('#live-note').textContent=continuous?'上端から下端へゆっくり移動。前の範囲を3分の1ほど重ね、最後に「集計する」を押してください。':'静止した紙を検出すると自動読取します。画像ファイルは作成しません。';$('#live-business-options').hidden=scanMode==='medical';$('#live-medical-options').hidden=scanMode!=='medical';$('#scan-profile').innerHTML=profileOptions(scanProfileId);$('#scan-category').innerHTML=categoryOptions(scanCategory);
+ $('#live-title').textContent=(scanMode==='medical'?'医療費':'事業経費')+(continuous?' · 連続スキャン':'スキャン');$('#live-finish').hidden=!continuous;$('#live-finish').disabled=true;$('#live-parts').hidden=!continuous;$('#live-parts').textContent='読取済み 0範囲';$('#live-read').textContent=continuous?'読み取り開始':'今すぐ読み取る';$('#live-finish').textContent='終了・集計する';$('#live-note').textContent=continuous?'上端を映して開始。レシートに沿ってゆっくり下へ移動し、最後に終了を押します。画像は一時メモリのみで保存しません。':'静止した紙を検出すると自動読取します。画像ファイルは作成しません。';$('#live-business-options').hidden=scanMode==='medical';$('#live-medical-options').hidden=scanMode!=='medical';$('#scan-profile').innerHTML=profileOptions(scanProfileId);$('#scan-category').innerHTML=categoryOptions(scanCategory);
  status.textContent='背面カメラを起動しています…';$('#live-read').disabled=true;dialog.showModal();
  try{
   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:2560}}});
   if(session!==cameraSession||!dialog.open){stream.getTracks().forEach(t=>t.stop());return;}
   cameraStream=stream;video.srcObject=stream;await video.play();
-  if(session!==cameraSession)return;$('#live-read').disabled=false;status.textContent=continuous?'上端を画面に入れ、レシートに沿ってゆっくり移動してください。':'紙全体を画面に入れ、動かさずに合わせてください。';
+  if(session!==cameraSession)return;$('#live-read').disabled=false;status.textContent=continuous?'上端を画面に入れて「読み取り開始」を押してください。':'紙全体を画面に入れ、動かさずに合わせてください。';
   $('#live-close').focus();
   const tiny=document.createElement('canvas');tiny.width=160;tiny.height=120;const ctx=tiny.getContext('2d',{willReadFrequently:true});let previous=null,stable=0,lastEdit=0;
   for(const id of ['scan-patient','scan-profile','scan-category']){const el=$('#'+id);el.oninput=el.onchange=()=>{lastEdit=Date.now();stable=0;};}
@@ -71,11 +72,14 @@ async function startLiveScanner(mode='business',long=false){
    const typing=scanMode==='medical'&&document.activeElement===$('#scan-patient');
    stable=looksLikePaper&&still&&!typing&&Date.now()-lastEdit>1000?stable+1:0;previous=gray;
    if(continuous){
-    if(continuousReading)return;
-    let changed=0;if(continuousLast)for(let i=0;i<gray.length;i++)changed+=Math.abs(gray[i]-continuousLast[i]);
-    const moved=!continuousLast||changed/gray.length>2.2;
-    if(!continuousBlocked)status.textContent=looksLikePaper?(continuousParts?'ゆっくり下へ移動・前の範囲を重ねてください。':'上端を読み取ります。'):'文字のある範囲を画面に入れてください。';
-    if(stable>=2&&moved){continuousLast=gray;stable=0;void scanContinuousFrame();}return;
+    if(!continuousStarted||continuousFinishing)return;
+    // Capture frames independently of OCR. Slow motion is allowed; no fixed
+    // stillness requirement can prevent a frame from being accepted.
+    if(looksLikePaper&&Date.now()-continuousLastCapture>=550){
+     const changed=frameDifference(gray,continuousLast);
+     if(changed>=3.2&&(!previous||delta/gray.length<32))queueContinuousFrame(gray);
+    }
+    return;
    }
    status.textContent=looksLikePaper?(stable>1?'領収証を検出・読み取り準備中…':'そのまま動かさずに保持してください。'):'明るい場所で、文字と紙全体を画面に入れてください。';
    if(stable>=4){clearInterval(cameraTimer);cameraTimer=null;void scanLiveFrame();}
@@ -83,7 +87,7 @@ async function startLiveScanner(mode='business',long=false){
  }catch(e){if(session===cameraSession){stopLiveScanner();toast('カメラを開けません。ブラウザのカメラ許可を確認してください。');}}
 }
 async function scanLiveFrame(){
- if(continuous){await scanContinuousFrame();return;}
+ if(continuous){startOrCaptureContinuous();return;}
  const video=$('#live-video');if(!cameraStream||!video.videoWidth||video.readyState<2||busy)return;
  scanProfileId=$('#scan-profile').value;scanCategory=$('#scan-category').value;const patient=$('#scan-patient').value.trim();
  const frame=document.createElement('canvas'),scale=Math.min(1,5000/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(7000000/(video.videoWidth*video.videoHeight)));
@@ -153,31 +157,99 @@ async function beginOCR(auto=false,mode='business',patient=''){
 function applyScanRecognition(result,auto,mode,patient){if(mode==='medical'){medicalDraft=parseMedicalReceipt(result.lines);medicalDraft.patient=patient;}else{draft=defaultProfile(parseReceipt(result.lines,{hasHighlight:result.hasHighlight}));draft.imageHash=photoHash;if(auto){const p=settings.profiles.find(p=>p.id===scanProfileId);if(p){draft.profileId=p.id;draft.ratio=p.ratio;draft.basis=p.basis;}else if(scanProfileId==='custom'){draft.profileId='custom';draft.ratio=null;}draft.category=scanCategory;}if(result.possibleColorCast)draft.warnings.push('広い範囲で色を検出しています。照明の色や背景をマーカーと誤認していないか確認してください。');if(result.confidence<65)draft.warnings.push('文字が不鮮明です。紙の原本を確認してください。');if(auto&&canAutoScan(draft,settings,records,result.confidence)){draft.scanPending=true;draft.acknowledged=true;}else if(auto){draft.warnings.push('自動登録の条件を満たさないため、紙を見て明細を確認してください。');}}}
 async function finishScanRecognition(auto,mode){ if(mode==='medical'&&medicalDraft){const r=medicalDraft;medicalDraft=null;switchView('medical');if(validateMedical(r)&&r.confidence>=85&&!medical.some(x=>x.date===r.date&&x.provider===r.provider&&x.amount===r.amount&&x.patient===r.patient)){medical.push(r);year=r.date.slice(0,4);persist();updateOverview();renderMedical();toast(yen(r.amount)+'を医療費に自動集計（要確認）');}else await editMedical(r);return;}
  if(auto&&draft?.scanPending){await saveRecord();}}
-async function scanContinuousFrame(){
- const video=$('#live-video');if(!continuous||continuousReading||!cameraStream||video.readyState<2||!video.videoWidth)return;
- const session=cameraSession,status=$('#live-status');continuousReading=true;$('#live-read').disabled=true;$('#live-finish').disabled=true;
- const frame=document.createElement('canvas'),scale=Math.min(1,5000/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(7000000/(video.videoWidth*video.videoHeight)));
- frame.width=Math.max(1,Math.round(video.videoWidth*scale));frame.height=Math.max(1,Math.round(video.videoHeight*scale));frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);continuousFrame=frame;
- status.textContent='認識中… 次の範囲へゆっくり移動してください（重なりを残す）。';
+function frameDifference(a,b){
+ if(!a||!b)return Infinity;
+ let delta=0;for(let i=0;i<a.length;i++)delta+=Math.abs(a[i]-b[i]);return delta/a.length;
+}
+function videoFingerprint(video){
+ const c=document.createElement('canvas');c.width=160;c.height=120;const ctx=c.getContext('2d',{willReadFrequently:true});
+ ctx.drawImage(video,0,0,160,120);const data=ctx.getImageData(0,0,160,120).data,gray=new Uint8Array(19200);
+ for(let i=0;i<gray.length;i++){const p=i*4;gray[i]=Math.round((data[p]+data[p+1]+data[p+2])/3);}c.width=c.height=1;return gray;
+}
+function updateContinuousStatus(message){
+ if(!continuous)return;
+ $('#live-parts').textContent='読取済み '+continuousParts+'範囲 / '+continuousLines.length+'行'+(continuousQueue.length?' · 待機 '+continuousQueue.length+'範囲':'');
+ if(message)continuousProgress=message;
+ $('#live-status').textContent=continuousFinishing?'終了受付済み。残りの文字を解析中… '+continuousProgress:continuousQueue.length>=MAX_SCAN_QUEUE?'解析待ちが多いため、ここで少し止めてください。':continuousProgress;
+}
+function startOrCaptureContinuous(){
+ if(!continuous||continuousFinishing)return;
+ if(!cameraStream||$('#live-video').readyState<2||!$('#live-video').videoWidth){updateContinuousStatus('カメラ起動中です。映像が出てから開始してください。');return;}
+ if(!continuousStarted){
+  continuousStarted=true;$('#live-read').textContent='この範囲を追加読み取り';$('#live-finish').disabled=false;
+  updateContinuousStatus('読み取り開始。ゆっくり下へ移動してください。');
+ }
+ queueContinuousFrame(null,true);
+}
+function queueContinuousFrame(gray=null,manual=false){
+ const video=$('#live-video');if(!continuous||!continuousStarted||continuousFinishing||!cameraStream||video.readyState<2||!video.videoWidth)return false;
+ if(continuousQueue.length>=MAX_SCAN_QUEUE){updateContinuousStatus();return false;}
  try{
-  const result=await recognizePhoto(frame,()=>{},{recoverTotal:false});
-  if(session!==cameraSession||!continuous)return;
-  const completeLines=result.lines.filter(l=>!l.bbox||(l.bbox.y0>2&&l.bbox.y1<frame.height-2));
-  const joined=mergeScanLines(continuousLines,completeLines);
-  if(!joined.ok){continuousBlocked=true;status.textContent=joined.reason==='empty'?'文字が読めません。カメラを近づけて再読取してください。':'前の範囲と照合できません。少し上へ戻って重ねてください。';return;}
-  continuousLines=joined.lines;continuousBlocked=false;if(joined.added){continuousParts++;continuousConfidence=Math.min(continuousConfidence,result.confidence);continuousColorCast=continuousColorCast||result.possibleColorCast;}
-  $('#live-parts').textContent='読取済み '+continuousParts+'範囲 / '+continuousLines.length+'行';
-  status.textContent=joined.added?'読み取り済み。少し重ねながら次の範囲へ。':'同じ範囲です。少し下へ移動してください。';
- }catch(e){if(session===cameraSession){continuousBlocked=true;status.textContent='読み取りに失敗しました。前の範囲から再読取してください。';}}
- finally{frame.width=frame.height=1;if(continuousFrame===frame)continuousFrame=null;if(session===cameraSession){continuousReading=false;$('#live-read').disabled=false;$('#live-finish').disabled=!continuousLines.length||continuousBlocked;}}
+  gray=gray||videoFingerprint(video);
+  // A button press can retry an unrecognized frame. Automatic samples avoid
+  // duplicating near-identical frames, including the last one at finish.
+  if(!manual&&frameDifference(gray,continuousLast)<3.2)return false;
+  const frame=document.createElement('canvas'),scale=Math.min(1,2200/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(2500000/(video.videoWidth*video.videoHeight)));
+  frame.width=Math.max(1,Math.round(video.videoWidth*scale));frame.height=Math.max(1,Math.round(video.videoHeight*scale));
+  frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);
+  continuousQueue.push(frame);continuousLast=gray;continuousLastCapture=Date.now();
+  updateContinuousStatus('範囲を取得しました。前の範囲を重ねながら移動してください。');void drainContinuousFrames();return true;
+ }catch(e){continuousCaptureError=true;updateContinuousStatus('映像を取得できません。映像を確認して追加読み取りを押してください。');return false;}
+}
+async function drainContinuousFrames(){
+ if(continuousReading||!continuous)return;
+ const session=cameraSession;continuousReading=true;
+ try{
+  while(session===cameraSession&&continuous&&continuousQueue.length){
+   const frame=continuousQueue.shift();continuousFrame=frame;
+   try{
+    updateContinuousStatus('文字認識中…');
+    const result=await recognizePhoto(frame,p=>{if(session===cameraSession)updateContinuousStatus(p.label+(p.progress===null?'':' '+p.progress+'%'));},{recoverTotal:false,combineRows:true});
+    if(session!==cameraSession||!continuous)return;
+    const completeLines=result.lines.filter(l=>!l.bbox||(l.bbox.y0>2&&l.bbox.y1<frame.height-2));
+    const joined=mergeScanLines(continuousLines,completeLines);
+    if(!joined.ok){continuousBlocked=true;updateContinuousStatus(joined.reason==='empty'?'文字を読み取れません。近づけて再読み取りしてください。':'前の範囲と照合できません。少し上へ戻って重ねてください。');continue;}
+    continuousLines=joined.lines;if(joined.added){continuousBlocked=false;continuousCaptureError=false;continuousParts++;continuousConfidence=Math.min(continuousConfidence,result.confidence);continuousColorCast=continuousColorCast||result.possibleColorCast;}
+    updateContinuousStatus(continuousBlocked?'未照合の範囲があります。重ねて追加してください。':'読み取り済み。ゆっくり下へ移動できます。');
+   }catch(e){if(session===cameraSession){continuousBlocked=true;updateContinuousStatus(e.message||'文字認識に失敗しました。追加読み取りで再試行してください。');}}
+   finally{frame.width=frame.height=1;if(continuousFrame===frame)continuousFrame=null;}
+  }
+ }finally{
+  if(session===cameraSession){continuousReading=false;if(continuousFinishing)void finalizeContinuousScan();}
+ }
 }
 async function finishContinuousScan(){
- if(!continuous||continuousReading||!continuousLines.length||continuousBlocked)return;
- const mode=scanMode,patient=$('#scan-patient').value.trim();
+ if(!continuous||!continuousStarted||continuousFinishing)return;
+ // Capture the final view even if the OCR worker is busy. Reserve a queue
+ // slot for it, so the last receipt lines are not silently dropped.
+ const video=$('#live-video');
+ if(cameraStream&&video.readyState>=2&&video.videoWidth){
+  try{
+   const gray=videoFingerprint(video);
+   if(frameDifference(gray,continuousLast)>=3.2||(!continuousReading&&!continuousQueue.length&&!continuousLines.length)){
+    const frame=document.createElement('canvas'),scale=Math.min(1,2200/Math.max(video.videoWidth,video.videoHeight),Math.sqrt(2500000/(video.videoWidth*video.videoHeight)));
+    frame.width=Math.max(1,Math.round(video.videoWidth*scale));frame.height=Math.max(1,Math.round(video.videoHeight*scale));frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);continuousQueue.push(frame);
+   }
+  }catch(e){continuousCaptureError=true;}
+ }
+ continuousFinishing=true;clearInterval(cameraTimer);cameraTimer=null;
+ $('#live-finish').textContent='集計処理中…';$('#live-finish').disabled=true;$('#live-read').disabled=true;
+ // Stop the camera now, not after OCR. Queued frames exist only in memory.
+ if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
+ video.pause();video.srcObject=null;updateContinuousStatus('カメラ停止済み。');
+ if(!continuousReading)await drainContinuousFrames();
+}
+async function finalizeContinuousScan(){
+ if(!continuous||!continuousFinishing||continuousReading)return;
+ const mode=scanMode,patient=$('#scan-patient').value.trim(),incomplete=continuousBlocked||continuousCaptureError;
  scanProfileId=$('#scan-profile').value;scanCategory=$('#scan-category').value;
- const result={lines:continuousLines,hasHighlight:continuousLines.some(l=>l.marked),confidence:continuousConfidence,possibleColorCast:continuousColorCast};
- stopLiveScanner();releaseOCR();clearPhoto();draft=null;sample=false;switchView('scan');
- applyScanRecognition(result,true,mode,patient);renderWorkbench();await finishScanRecognition(true,mode);
+ const result={lines:continuousLines,hasHighlight:continuousLines.some(l=>l.marked),confidence:incomplete?0:continuousConfidence,possibleColorCast:continuousColorCast};
+ stopLiveScanner();clearPhoto();draft=null;sample=false;switchView('scan');
+ if(!result.lines.length){renderWorkbench();toast('文字を読み取れませんでした。長いレシートの連続スキャンを開き直し、文字を大きく映して再試行してください。');return;}
+ applyScanRecognition(result,true,mode,patient);
+ if(incomplete&&draft){draft.scanPending=false;draft.acknowledged=false;draft.warnings.push('照合できない範囲があります。紙の全明細を確認し、不足があれば追加してください。');}
+ if(incomplete&&medicalDraft)medicalDraft.confidence=0;
+ renderWorkbench();await finishScanRecognition(true,mode);
 }
 async function makeManual(){
  if(busy||loadingPhoto)return;if((draft||photo)&&!await confirm('手入力を始める','今の未登録の明細と写真を破棄し、新しい領収証を手入力します。','手入力する'))return;
@@ -312,7 +384,7 @@ document.addEventListener('change',async e=>{const el=e.target;
   else{settings.persistence=true;storageFailed=false;$('#fatal-notice').hidden=true;}persist();renderSettings();
  }
 });
-$('#camera-button').onclick=()=>startLiveScanner('business');$('#live-read').onclick=scanLiveFrame;$('#live-finish').onclick=finishContinuousScan;$('#live-close').onclick=stopLiveScanner;$('#live-scanner').addEventListener('cancel',e=>{e.preventDefault();stopLiveScanner();});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLiveScanner();});$('#photo-button').onclick=()=>$('#photo-input').click();$('#manual-button').onclick=makeManual;
+$('#camera-button').onclick=()=>startLiveScanner('business');$('#live-read').onclick=scanLiveFrame;$('#live-finish').onclick=finishContinuousScan;$('#live-close').onclick=stopLiveScanner;$('#live-scanner').addEventListener('cancel',e=>{e.preventDefault();stopLiveScanner();});document.addEventListener('visibilitychange',()=>{if(document.hidden&&cameraStream)stopLiveScanner();});$('#photo-button').onclick=()=>$('#photo-input').click();$('#manual-button').onclick=makeManual;
 for(const id of ['photo-input'])$('#'+id).onchange=e=>{const files=Array.from(e.target.files);e.target.value='';selectFiles(files);};
 $('#restore-input').onchange=e=>{const file=e.target.files[0];e.target.value='';restoreFile(file);};
 $('#sample-button').onclick=async()=>{if(draft||photo){if(!await confirm('サンプルを開く','未登録の内容を破棄してサンプルを開きます。','サンプルを開く'))return;}await leaveDraft(false);sample=true;draft=parseReceipt([{text:'くらしと仕事の店'},{text:'2026年11月08日'},{text:'作業用手袋 1,980',marked:true},{text:'クーポン値引 -200'},{text:'ノート 680',marked:true},{text:'食材 498'},{text:'家庭用洗剤 1,250'},{text:'小計 4,208'},{text:'会計クーポン -100'},{text:'合計 4,108'}],{hasHighlight:true});draft.category='消耗品費';switchView('scan');renderWorkbench();};
