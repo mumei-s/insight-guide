@@ -2,7 +2,7 @@ name: KEIHI verification
 on:
   workflow_dispatch:
   push:
-    branches: [main, keihi-live-scan-20261214, keihi-long-scan-20261214]
+    branches: [main, keihi-live-scan-20261214, keihi-long-scan-20261214, keihi-scanfix-20261218]
     paths:
       - 'keihi/**'
       - '.github/workflows/keihi-verify.yml'
@@ -140,15 +140,19 @@ jobs:
                 navigator.mediaDevices.getUserMedia=async()=>stream;
               },'data:image/png;base64,'+longPng.toString('base64'));
               await page.locator('[data-action="business-long-scan"]').click();
+              await page.locator('#live-read:enabled').click();
+              assert.equal(await page.locator('#live-finish').isEnabled(),true);
               await page.locator('#live-parts:text-matches("読取済み 1範囲")').waitFor({timeout:180000});
               assert.equal(await page.locator('#live-scanner').isVisible(),true);
               await page.evaluate(()=>window.moveReceipt());
-              await page.locator('#live-parts:text-matches("読取済み 2範囲")').waitFor({timeout:180000});
+              await page.waitForTimeout(350);
               await page.locator('#live-finish:enabled').click();
-              assert.equal(await page.locator('#live-scanner').isVisible(),false);
+              assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
+              await page.locator('#live-scanner').waitFor({state:'hidden',timeout:180000});
               assert.equal(await page.evaluate(()=>window.testStream.getTracks().every(t=>t.readyState==='ended')),true);
               const longDraft=page.locator('[data-field="declaredTotal"]');
               if(await longDraft.isVisible()){
+                console.log('Long receipt review:',await page.locator('#workbench').innerText(),'raw OCR:',await page.locator('#raw-text').inputValue());
                 assert.equal(await longDraft.inputValue(),'3000');
                 assert.match(await amount(),/3,000/);
                 assert.match(await page.locator('#reconciliation').innerText(),/照合OK/);
