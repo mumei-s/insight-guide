@@ -92,3 +92,10 @@ test('continuous scanning does not accept a single repeated line as sufficient o
  const a=[{text:'工具 1000'},{text:'工具 1000'}],b=[{text:'工具 1000'},{text:'工具 1000'},{text:'合計 3000'}];
  assert.equal(mergeScanLines(a,b).ok,false);
 });
+
+test('isolated colored glyph edges and a single video color streak are not a highlighter',()=>{
+ const width=100,height=30,data=new Uint8ClampedArray(width*height*4).fill(255);
+ for(let y=5;y<25;y++)for(let x=0;x<width;x+=4){const p=(y*width+x)*4;data[p]=120;data[p+1]=200;data[p+2]=245;}
+ for(let x=5;x<80;x++){const p=(12*width+x)*4;data[p]=120;data[p+1]=200;data[p+2]=245;}
+ assert.equal(markerCoverage({width,height,data},{x0:0,y0:5,x1:99,y1:25}).marked,false);
+});
