@@ -1,4 +1,4 @@
-import {receiptTotalAmount} from './core.js?v=20261214-longscan';
+import {receiptTotalAmount} from './core.js?v=20261218-scanfix';
 let worker=null,loading=null,activeRun=0,workerGeneration=0,progressCallback=()=>{};
 const asset=path=>new URL(path,import.meta.url).href;
 export function isMarkerPixel(r,g,b){
@@ -47,7 +47,7 @@ export function groupOCRRows(lines){
  }
  return groups.map(g=>{const p=g.parts.sort((a,b)=>a.bbox.x0-b.bbox.x0);return {text:p.map(l=>l.text.trim()).join(' '),confidence:Math.min(...p.map(l=>l.confidence??100)),bbox:{x0:Math.min(...p.map(l=>l.bbox.x0)),x1:Math.max(...p.map(l=>l.bbox.x1)),y0:Math.min(...p.map(l=>l.bbox.y0)),y1:Math.max(...p.map(l=>l.bbox.y1))}};});
 }
-export async function recognizePhoto(canvas,onProgress=()=>{},{recoverTotal=true}={}){
+export async function recognizePhoto(canvas,onProgress=()=>{},{recoverTotal=true,combineRows=false}={}){
  const run=++activeRun;const isCancelled=()=>run!==activeRun;progressCallback=onProgress;await loadEngine();if(isCancelled())throw Error('読み取りを中止しました。');
  if(!worker){
   const generation=++workerGeneration;const made=await globalThis.Tesseract.createWorker('jpn',1,{workerPath:asset('./vendor/worker.min.js'),corePath:asset('./vendor/core'),langPath:asset('./vendor/lang'),cacheMethod:'none',gzip:true,logger:m=>{if(generation===workerGeneration)progressCallback({label:labels[m.status]||'領収証を解析しています',progress:m.status==='recognizing text'?Math.round(m.progress*100):null});},errorHandler:()=>{} });
@@ -90,7 +90,8 @@ export async function recognizePhoto(canvas,onProgress=()=>{},{recoverTotal=true
  }catch(e){if(isCancelled())throw Error('読み取りを中止しました。');throw Error('読み取りに失敗しました。写真の向きや明るさを確認して再実行してください。');}
  finally{processed.canvas.width=processed.canvas.height=1;}
  if(isCancelled())throw Error('読み取りを中止しました。');
- const lines=[...(data.blocks||[]).flatMap(b=>(b.paragraphs||[]).flatMap(p=>(p.lines||[]))),...extraLines].sort((a,b)=>a.bbox.y0-b.bbox.y0).map(l=>({text:l.text,bbox:l.bbox,confidence:l.confidence,...markerCoverage(processed.original,l.bbox)}));
+ const source=(data.blocks||[]).flatMap(b=>(b.paragraphs||[]).flatMap(p=>(p.lines||[])));
+ const lines=[...(combineRows?groupOCRRows(source):source),...extraLines].sort((a,b)=>a.bbox.y0-b.bbox.y0).map(l=>({text:l.text,bbox:l.bbox,confidence:l.confidence,...markerCoverage(processed.original,l.bbox)}));
  const marked=lines.filter(l=>l.marked);const hasHighlight=marked.length>0;
  return {lines,hasHighlight,confidence:data.confidence,possibleColorCast:lines.length>3&&marked.length/lines.length>0.75};
 }
