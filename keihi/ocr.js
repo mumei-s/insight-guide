@@ -12,9 +12,15 @@ export function markerCoverage(image,bbox){
  const {width,height,data}=image;
  const x0=Math.max(0,Math.floor(bbox.x0-6)),x1=Math.min(width,Math.ceil(bbox.x1+6));
  const pad=Math.max(4,Math.round((bbox.y1-bbox.y0)*0.35)),y0=Math.max(0,Math.floor(bbox.y0-pad)),y1=Math.min(height,Math.ceil(bbox.y1+pad));
- let colored=0,total=0,bestRow=0;const step=Math.max(1,Math.floor(width/1000));
- for(let y=y0;y<y1;y+=step){let rowColored=0,rowTotal=0;for(let x=x0;x<x1;x+=step){const p=(y*width+x)*4;rowTotal++;total++;if(isMarkerPixel(data[p],data[p+1],data[p+2])){colored++;rowColored++;}}bestRow=Math.max(bestRow,rowTotal?rowColored/rowTotal:0);}
- return {fraction:total?colored/total:0,marked:total>0&&colored/total>0.022&&bestRow>0.12};
+ let colored=0,total=0,bestRow=0,coherentRows=0;const step=Math.max(1,Math.floor(width/1000));
+ // A highlight covers a patch of paper, not isolated chroma pixels along
+ // printed glyph edges or a single tinted video scanline.
+ const textHeight=Math.max(1,bbox.y1-bbox.y0),minRun=Math.max(3,Math.ceil(textHeight*0.45/step)),minRows=Math.max(2,Math.ceil(textHeight*0.15/step));
+ for(let y=y0;y<y1;y+=step){let rowColored=0,rowTotal=0,run=0,MaxRun=0;
+  for(let x=x0;x<x1;x+=step){const p=(y*width+x)*4;rowTotal++;total++;if(isMarkerPixel(data[p],data[p+1],data[p+2])){colored++;rowColored++;run++;MaxRun=Math.max(MaxRun,run);}else run=0;}
+  bestRow=Math.max(bestRow,rowTotal?rowColored/rowTotal:0);if(MaxRun>=minRun)coherentRows++;
+ }
+ return {fraction:total?colored/total:0,marked:total>0&&colored/total>0.022&&bestRow>0.12&&coherentRows>=minRows};
 }
 export async function loadPhoto(file){
  if(!/^image\//.test(file.type)&&!/[.](?:png|jpe?g|webp|bmp|heic|heif)$/i.test(file.name))throw Error('写真（JPEG・PNG・WebP）を選んでください。PDFには対応していません。');
