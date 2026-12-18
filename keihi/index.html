@@ -6,8 +6,8 @@
  <meta name="description" content="領収証を端末内で読み取り。蛍光マーカー・値引き・家事按分に対応する、小さな経費帳。">
  <meta name="theme-color" content="#173e36"><meta name="color-scheme" content="light dark">
  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'">
- <link rel="icon" href="./icon.svg?v=20261216-receipt" type="image/svg+xml"><link rel="apple-touch-icon" href="./icon.svg?v=20261216-receipt"><link rel="manifest" href="./manifest.webmanifest?v=20261216-receipt"><link rel="stylesheet" href="./styles.css?v=20261214-longscan">
- <script type="module" src="./app.js?v=20261214-longscan"></script>
+ <link rel="icon" href="./icon.svg?v=20261216-receipt" type="image/svg+xml"><link rel="apple-touch-icon" href="./icon.svg?v=20261216-receipt"><link rel="manifest" href="./manifest.webmanifest?v=20261216-receipt"><link rel="stylesheet" href="./styles.css?v=20261218-scanfix">
+ <script type="module" src="./app.js?v=20261218-scanfix"></script>
 </head>
 <body>
  <svg class="icon-defs" aria-hidden="true"><defs>
@@ -38,7 +38,7 @@
    <button data-view="medical" class="nav-item"><svg><use href="#i-plus"/></svg><span>医療費</span></button>
    <button data-view="settings" class="nav-item"><svg><use href="#i-settings"/></svg><span>設定・按分</span></button>
   </nav>
-  <div class="rail-bottom"><button class="text-button help-button" data-action="help"><svg><use href="#i-help"/></svg>使い方</button><div class="local-seal"><svg><use href="#i-shield"/></svg><div>あなたの端末内で完結<small>画像の送信・保存なし</small></div></div><span class="version">KEIHI / 1.3.0</span></div>
+  <div class="rail-bottom"><button class="text-button help-button" data-action="help"><svg><use href="#i-help"/></svg>使い方</button><div class="local-seal"><svg><use href="#i-shield"/></svg><div>あなたの端末内で完結<small>画像の送信・保存なし</small></div></div><span class="version">KEIHI / 1.3.1</span></div>
  </aside>
  <div class="app-shell">
   <header class="topbar"><div class="mobile-brand"><img src="./icon.svg?v=20261216-receipt" width="25" height="25" alt=""><b>KEIHI</b></div><div class="breadcrumb">経費・医療費管理<span>/</span><b id="view-label">読み取り</b></div><div class="top-actions"><span class="local-dot">端末内処理</span><label class="year-picker"><select id="year-select" aria-label="集計する年分"></select><span>年分</span></label><button class="icon-button" data-action="help" aria-label="使い方"><svg><use href="#i-help"/></svg></button></div></header>
